@@ -118,6 +118,12 @@ createProfilePlot <- function(
                 dataHeat <- dataMainPlot(clusteredDataHeat())
             } else { dataHeat <- dataMainPlot(data()) }
         }
+        # drop the taxa and genes that are not in the customized subset
+        if (typeProfile() == "customizedProfile" && mode() == "fast" &&
+            !is.null(dataHeat) && nrow(dataHeat) > 0) {
+            dataHeat$supertaxon <- droplevels(as.factor(dataHeat$supertaxon))
+            dataHeat$geneID <- droplevels(as.factor(dataHeat$geneID))
+        }
         # add all input taxa (if available)
         if (!(is.null(allTaxa()))) {
             mergedDf <- dataHeat %>% full_join(
@@ -151,7 +157,7 @@ createProfilePlot <- function(
             checkpointp201 <- Sys.time()
             print(paste("checkpoint-P201 - before basic plot", checkpointp201))
         }
-        if (mode() == "fast" & typeProfile() != "customizedProfile") {
+        if (mode() == "fast") {
             hpf <- heatmapPlottingFast(dataHeat(), parameters())
             if (rtCheck) {
                 checkpointp202 <- Sys.time()
@@ -180,16 +186,14 @@ createProfilePlot <- function(
         else return(superRank())
     })
     
-    # add species tree aligned to the taxa ----------------------------------
-    # (main plot only in normal mode; subplot of fast mode with sub = TRUE)
-    # store: reactiveVal that keeps the tree layout for the hover info
+    # add species tree aligned to the taxa --------------------------------------
     treeLayoutMain <- reactiveVal(NULL)
     treeLayoutSub <- reactiveVal(NULL)
     addTreeToPlot <- function(
         p, df, xAxis = parameters()$xAxis, sub = FALSE, store = NULL
     ) {
         if (!is.null(store)) store(NULL)
-        if (!sub && mode() == "fast" && typeProfile() == "mainProfile")
+        if (!sub && mode() == "fast")
             return(p)
         st <- speciesTree()
         if (is.null(st) || is.null(st$tree)) return(p)
@@ -207,7 +211,6 @@ createProfilePlot <- function(
 
     # find the tree node (branch) next to the mouse pointer. mouse: position
     # (css px) on the plot image, sent by the JS in treeHoverContainer().
-    # Shiny's own hover is not used, because it is not sent outside the panel
     getTreeNodeAtHover <- function(mouse, layout, tolerance = 1.5) {
         if (is.null(mouse) || is.null(layout)) return(NULL)
         di <- layout$drawInfo
@@ -378,7 +381,7 @@ createProfilePlot <- function(
             else if (inSeq()[1] == "all" & inTaxa()[1] == "all")  return()
         }
         
-        if (mode() == "fast" & typeProfile() == "mainProfile") {
+        if (mode() == "fast") {
             shinycssloaders::withSpinner(
                 plotOutput(
                     ns("plot"),
@@ -462,10 +465,6 @@ createProfilePlot <- function(
     })
     
     # ** show subplot settings whenever subplot data is available -------------
-    # switch "Show subplot settings" to "show" when a selection with data is
-    # made (and back to "hide" when the selection is cleared). Only reacts to
-    # changes in availability, so the user can still hide the settings manually
-    # for the current selection.
     subDataAvailable <- reactiveVal(FALSE)
     observe({
         available <- tryCatch(
@@ -481,9 +480,6 @@ createProfilePlot <- function(
     })
 
     # ** sync subplot x-axis with main profile x-axis --------------------------
-    # mainXAxis only invalidates when the main x-axis value really changes, so
-    # changing other main parameters (font, colors, ...) does not reset a
-    # x-axis that the user has switched manually for the subplot
     mainXAxis <- reactiveVal(NULL)
     observe({
         newXAxis <- parameters()$xAxis
@@ -507,12 +503,6 @@ createProfilePlot <- function(
     })
 
     # ** auto update subplot size ----------------------------------------------
-    # size is based on the CURRENT subplot x-axis (input$xAxisSub), so when the
-    # user switches xAxisSub, widthSub and heightSub are switched as well.
-    # The size includes the space for axis labels, supertaxon labels and the
-    # legend (see estimatePlotSize()).
-    # This observer only writes widthSub/heightSub/legendPosSub and never reads
-    # them reactively, so there is no update loop with the x-axis sync above.
     observe({
         req(nrow(brushedData()) > 0)
         req(input$xAxisSub)
@@ -687,7 +677,7 @@ createProfilePlot <- function(
         inSelect <- taxaList$ncbiID[taxaList$fullName == inSelect()]
         
         dataHeat <- dataHeat()
-        if (mode() == "fast" & typeProfile() == "mainProfile")
+        if (mode() == "fast")
             dataHeat <- brushedData()
         
         if (is.null(dataHeat) | nrow(dataHeat) == 0) {
@@ -721,11 +711,10 @@ createProfilePlot <- function(
         # get values
         if (is.null(input$plotClick$x)) return()
         else {
-            # get cooridiate point
-            # in fast mode, clicks come from the subplot, which can have its
-            # own x-axis (input$xAxisSub)
+            # get cooridiate point in fast mode, clicks come from
+            # the subplot, which can have its own x-axis (input$xAxisSub)
             clickXAxis <- parameters()$xAxis
-            if (mode() == "fast" & typeProfile() == "mainProfile")
+            if (mode() == "fast")
                 clickXAxis <- input$xAxisSub
             if (clickXAxis == "genes") {
                 corX <- round(input$plotClick$y);

@@ -413,15 +413,15 @@ shinyServer(function(input, output, session) {
 
     # ---------------- x-axis label angle ----------------
     # default: 90 degrees when the species tree is shown below the taxon
-    # labels (x-axis = taxa), otherwise 60 degrees. A value set by the user in
-    # the config window is kept until the tree or the x-axis is switched
+    # labels (x-axis = taxa), otherwise 60 degrees
     mainXAngleDefault <- reactive({
       if (!isFALSE(input$showSpeciesTree) && identical(input$xAxis, "taxa") &&
           !identical(input$plotMode, "fast")) 90 else 60
     })
     selectedXAngleDefault <- reactive({
       if (!isFALSE(input$cusShowSpeciesTree) &&
-          identical(input$xAxisSelected, "taxa")) 90 else 60
+          identical(input$xAxisSelected, "taxa") &&
+          !identical(input$cusPlotMode, "fast")) 90 else 60
     })
     mainXAngleUser <- reactiveVal(NULL)
     selectedXAngleUser <- reactiveVal(NULL)
@@ -787,6 +787,16 @@ shinyServer(function(input, output, session) {
                 placeholder = "Name of second variable"
             )
         }
+    })
+
+    # * update colorVar for heatmapPlottingFast (customized profile) -----------
+    output$cusColorVar.ui <- renderUI({
+        choices <- setNames( c("var1","var2"), c(input$var1ID, input$var2ID))
+        if (identical(input$cusPlotMode, "fast"))
+            radioButtons(
+                "cusColorVar", "Color dots by:", choices = choices,
+                selected = "var1", inline = TRUE
+            )
     })
 
     # * update colorVar for heatmapPlottingFast --------------------------------
@@ -3208,7 +3218,7 @@ shinyServer(function(input, output, session) {
     # size = space for the dots + space for axis labels, supertaxon labels and
     # legend (see estimatePlotSize()).
     # normal mode: capped at 20000 px
-    # fast mode:   only shrinks, never exceeds 900 px
+    # fast mode: only shrinks, never exceeds 900 px
     observe({
         req(getMainInput())
         longDataframe <- getMainInput()
@@ -3290,15 +3300,6 @@ shinyServer(function(input, output, session) {
                 "checkpoint152 - update plot size done", checkpoint152,
                 " --- ",  checkpoint152 - checkpoint151
             ))
-        }
-    })
-
-    # fast mode: reset size of the selected (brushed) plot
-    # (width/height of the main plot are now handled by the observer above)
-    observe({
-        if (!is.null(input$plotMode) && input$plotMode == "fast") {
-            updateNumericInput(session, "selectedHeight", value = 900)
-            updateNumericInput(session, "selectedWidth", value = 900)
         }
     })
 
@@ -3418,8 +3419,6 @@ shinyServer(function(input, output, session) {
             ))
         }
         # fast mode + auto sizing: apply the estimated plot size right away
-        # (e.g. after choosing "Display taxonomic labels for"), without
-        # waiting for "Update appearance"
         if (identical(input$plotMode, "fast") && isTRUE(input$autoSizing)) {
             inputPara$width <- input$width
             inputPara$height <- input$height
@@ -3533,12 +3532,12 @@ shinyServer(function(input, output, session) {
                     rv2$selectedSeq <- allOut
                     if (length(outAll) <= 1000) {
                         updateSelectizeInput(
-                            session, "inSeq", server = TRUE, "", 
+                            session, "inSeq", server = TRUE, label = NULL,
                             choices = outAll, selected = outAll
                         )
                     } else {
                         updateSelectizeInput(
-                            session, "inSeq", server = TRUE, "",
+                            session, "inSeq", server = TRUE, label = NULL,
                             choices = paste("all", length(outAll), "selected seqs"),
                             selected = paste("all", length(outAll), "selected seqs")
                         )
@@ -3572,7 +3571,7 @@ shinyServer(function(input, output, session) {
                     outAll <- as.list(levels(customList$V1))
                 } else {
                     return(updateSelectizeInput(
-                        session, "inSeq", server = TRUE, "", outAll,
+                        session, "inSeq", server = TRUE, label = NULL, outAll,
                         selected = "all"
                     ))
                 }
@@ -3580,17 +3579,17 @@ shinyServer(function(input, output, session) {
             if (length(outAll) == 0) outAll <- c("all")
             if (outAll[1] == "all") {
                 updateSelectizeInput(
-                    session, "inSeq", server = TRUE,"", outAll, selected = "all"
+                    session, "inSeq", server = TRUE,label = NULL, outAll, selected = "all"
                 )
             } else {
                 if (length(outAll) <= 1000) {
                     updateSelectizeInput(
-                        session, "inSeq", server = TRUE, "", 
+                        session, "inSeq", server = TRUE, label = NULL,
                         outAll, selected=outAll
                     )
                 } else {
                     updateSelectizeInput(
-                        session, "inSeq", server = TRUE, "",
+                        session, "inSeq", server = TRUE, label = NULL,
                         choices = paste("all", length(outAll), "selected seqs"),
                         selected = paste("all", length(outAll), "selected seqs")
                     )
@@ -3762,71 +3761,134 @@ shinyServer(function(input, output, session) {
     })
     outputOptions(output, "sameProfile", suspendWhenHidden = FALSE)
 
-    # * update customized plot size based on input -----------------------------
-    observe({
+    # * number of taxa and genes in the customized profile ---------------------
+    cusSubsetInfo <- reactive({
         longDataframe <- getMainInput()
         req(longDataframe)
         req(input$inTaxa)
         req(input$inSeq)
-        if (input$selectedAutoSizing) {
-            nrTaxa <- length(rv2$selectedTaxa)
-            nrGene <- length(rv2$selectedSeq)
-            if (nrTaxa < 10000 && nrGene < 10000) {
-                if ("all" %in% input$inTaxa) {
-                    inputSuperTaxon <- inputTaxonName()
-                    nrTaxa <- nlevels(as.factor(inputSuperTaxon$fullName))
-                }
-                if ("all" %in% input$inSeq) {
-                    nrGene <- input$endIndex
-                }
-                # adapte to axis type
-                if (input$xAxisSelected == "taxa") {
-                    h <- nrGene
-                    w <- nrTaxa
-                } else {
-                    w <- nrGene
-                    h <- nrTaxa
-                }
-                # adapt to dot zoom factor
-                dotZoomSelect <- getInputOrDefault(input, "dotZoom", defaultPlotConfig, suffix = "Select")
-                if (dotZoomSelect < -0.5){
-                    hv <- (200 + 12 * h) * (1 + dotZoomSelect) + 500
-                    wv <- (200 + 12 * w) * (1 + dotZoomSelect) + 500
-                }  else if ((dotZoomSelect < 0)) {
-                    hv <- (200 + 12 * h) * (1 + dotZoomSelect) + 200
-                    wv <- (200 + 12 * w) * (1 + dotZoomSelect) + 200
-                } else {
-                    hv <- (200 + 12 * h) * (1 + dotZoomSelect)
-                    wv <- (200 + 12 * w) * (1 + dotZoomSelect)
-                }
-                # minimum size
-                if (hv < 300) hv <- 300
-                if (wv < 300) wv <- 300
-                # update plot size based on number of genes/taxa
-                hv <- hv + 300
-                wv <- wv + 300
-                if (h <= 20) {
-                    updateNumericInput(
-                        session,
-                        "selectedWidth", value = min(20000, wv  + 50)
-                    )
-                } else if (h <= 30) {
-                    updateNumericInput(
-                        session,
-                        "selectedWidth", value = min(20000, wv + 50)
-                    )
-                } else {
-                    updateNumericInput(
-                        session,
-                        "selectedWidth", value = min(20000, wv)
-                    )
-                }
-                updateNumericInput(
-                    session,
-                    "selectedHeight", value = min(20000, hv)
-                )
-            }
+        inputSuperTaxon <- inputTaxonName()
+        req(inputSuperTaxon)
+        selTaxa <- rv2$selectedTaxa
+        selSeq <- rv2$selectedSeq
+        allTaxa <- is.null(selTaxa) || length(selTaxa) == 0 ||
+            "all" %in% selTaxa || "all" %in% input$inTaxa
+        allSeq <- is.null(selSeq) || length(selSeq) == 0 ||
+            "all" %in% selSeq || "all" %in% input$inSeq
+        # taxa
+        taxa <- inputSuperTaxon
+        if (!allTaxa)
+            taxa <- inputSuperTaxon[inputSuperTaxon$fullName %in% selTaxa, ]
+        taxaNames <- unique(as.character(taxa$fullName))
+        nrTaxa <- if (allTaxa) length(taxaNames) else length(unique(selTaxa))
+        # genes
+        if (allSeq) {
+            stIndex <- if (isTruthy(input$stIndex)) input$stIndex else 1
+            endIndex <- if (isTruthy(input$endIndex)) input$endIndex
+                else nlevels(as.factor(longDataframe$geneID))
+            nrGene <- min(endIndex, nlevels(as.factor(longDataframe$geneID))) -
+                stIndex + 1
+            geneDf <- longDataframe
+        } else {
+            nrGene <- length(unique(selSeq))
+            geneDf <- longDataframe[longDataframe$geneID %in% selSeq, ]
         }
+        nrGene <- max(nrGene, 1)
+        geneLabels <- geneDf$geneID
+        if (identical(input$geneIdType, "geneName") &&
+            "geneName" %in% colnames(geneDf))
+            geneLabels <- geneDf$geneName
+        if (length(geneLabels) == 0) geneLabels <- selSeq
+        list(
+            nrTaxa = max(nrTaxa, 1), nrGene = nrGene,
+            taxaLabelLen = if (length(taxaNames) > 0)
+                max(nchar(taxaNames)) else 0,
+            geneLabelLen = max(c(0, nchar(as.character(geneLabels))),
+                               na.rm = TRUE),
+            taxaIDs = taxa$ncbiID
+        )
+    })
+
+    # * switch the customized profile to fast mode for a large subset ----------
+    cusLargeSubset <- reactiveVal(FALSE)
+    observe({
+        info <- tryCatch(cusSubsetInfo(), error = function(e) NULL)
+        if (is.null(info)) return()
+        large <- info$nrGene > fastModeCutoff || info$nrTaxa > fastModeCutoff
+        if (!identical(large, isolate(cusLargeSubset()))) {
+            cusLargeSubset(large)
+            updateRadioButtons(
+                session, "cusPlotMode",
+                selected = if (large) "fast" else "normal"
+            )
+        }
+    })
+
+    # * max length of supertaxon (division) labels of the customized plot ------
+    cusSuperRankLabelLen <- reactive({
+        superRank <- input$cusSuperRankSelect
+        if (is.null(superRank) || superRank == "") return(0)
+        info <- cusSubsetInfo()
+        if (length(info$taxaIDs) == 0) return(0)
+        getSuperRankLabelLen(
+            info$taxaIDs, input$rankSelect, superRank, getTaxDBpath()
+        )
+    })
+
+    # * update customized plot size based on input -----------------------------
+    # same estimate as for the main plot (see estimatePlotSize()).
+    # normal mode: capped at 20000 px
+    # fast mode:   only shrinks, never exceeds 900 px
+    observe({
+        req(input$cusPlotMode)
+        fastMode <- input$cusPlotMode == "fast"
+        maxSize <- if (fastMode) 900 else 20000
+        if (!isTRUE(input$selectedAutoSizing)) {
+            if (fastMode) {
+                updateNumericInput(session, "selectedWidth", value = maxSize)
+                updateNumericInput(session, "selectedHeight", value = maxSize)
+            }
+            return()
+        }
+        info <- cusSubsetInfo()
+        groupLabelLen <- cusSuperRankLabelLen()
+        xAxis <- input$xAxisSelected
+        nrY <- if (xAxis == "taxa") info$nrGene else info$nrTaxa
+
+        # legend: on top for small profiles without division lines
+        legendPos <- isolate(getLegendInput(input, "selectedLegend"))
+        if (nrY <= 20) {
+            legendPos <- if (groupLabelLen == 0) "top" else "right"
+            updateSelectInput(
+                session, "selectedLegend", label = "Legend position:",
+                choices = list("Right" = "right",
+                               "Left" = "left",
+                               "Top" = "top",
+                               "Bottom" = "bottom",
+                               "Hide" = "none"),
+                selected = legendPos
+            )
+        }
+
+        sel <- function(id)
+            getInputOrDefault(input, id, defaultPlotConfig, suffix = "Select")
+        adaptedSize <- estimatePlotSize(
+            info$nrTaxa, info$nrGene, xAxis,
+            dotZoom = sel("dotZoom"),
+            taxaLabelLen = info$taxaLabelLen,
+            geneLabelLen = info$geneLabelLen,
+            xSize = sel("xSize"), ySize = sel("ySize"),
+            xAngle = getSelectedXAngle(),
+            groupLabelLen = groupLabelLen,
+            groupLabelSize = sel("groupLabelSize"),
+            groupLabelDist = sel("groupLabelDist"),
+            legendPos = legendPos, legendSize = sel("legendSize"),
+            fastMode = fastMode
+        )
+        updateNumericInput(
+            session, "selectedWidth", value = min(maxSize, adaptedSize[3]))
+        updateNumericInput(
+            session, "selectedHeight", value = min(maxSize, adaptedSize[2]))
     })
 
     # * reset configuration windows of Customized plot -------------------------
@@ -3874,7 +3936,7 @@ shinyServer(function(input, output, session) {
                 colorByGroup = colorByGroup,
                 catColors = catColors,
                 colorByOrthoID = input$colorByOrthoID,
-                colorVar = input$colorVar,
+                colorVar = input$cusColorVar,
                 midVar1 = getInputOrDefaultColor(input, "midVar1"),
                 midVar2 = getInputOrDefaultColor(input, "midVar2"),
                 lowColorVar1 = getInputOrDefaultColor(input, "lowColorVar1"),
@@ -3896,6 +3958,15 @@ shinyServer(function(input, output, session) {
                 groupLabelAngle = getInputOrDefault(input, "groupLabelAngle", defaultPlotConfig, suffix = "Select")
             )
         )
+        # fast mode + auto sizing: apply the estimated plot size and the
+        # dot color right away
+        if (identical(input$cusPlotMode, "fast")) {
+            inputPara$colorVar <- input$cusColorVar
+            if (isTRUE(input$selectedAutoSizing)) {
+                inputPara$width <- input$selectedWidth
+                inputPara$height <- input$selectedHeight
+            }
+        }
         return(inputPara)
     })
 
@@ -3917,7 +3988,7 @@ shinyServer(function(input, output, session) {
         superRank = reactive(input$cusSuperRankSelect),
         labelMode = reactive(input$cusLabelMode),
         allTaxa = allInputTaxa,
-        mode = reactive(input$plotMode),
+        mode = reactive(input$cusPlotMode),
         speciesTree = getSpeciesTree(
             reactive(input$cusShowSpeciesTree),
             reactive(input$cusSpeciesTreeHeight)

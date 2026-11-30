@@ -993,9 +993,7 @@ addRankDivisionPlot <- function(
 
 #' Add a species tree aligned to the taxon columns (rows) of a profile plot
 #' @description Draw a (cladogram) species tree outside the plot panel so that
-#' each tip sits exactly at the position of its (super)taxon. The tree is
-#' added as an annotation (no scale training), therefore the coordinates of
-#' the data points stay unchanged and click/brush events keep working.
+#' each tip sits exactly at the position of its (super)taxon.
 #' @export
 #' @usage addSpeciesTreePlot(profilePlot = NULL, plotDf = NULL, tree = NULL,
 #'     taxaMap = NULL, xAxis = "taxa", height = 25,
@@ -1267,7 +1265,7 @@ makeContent.ppSpeciesTree <- function(x) {
             y0 = away(sg$d0), y1 = away(sg$d1), gp = gp
         )
     }
-    # remember where the tree was drawn (device inches, origin bottom-left)
+
     tryCatch({
         ll <- grid::deviceLoc(grid::unit(0, "npc"), grid::unit(0, "npc"))
         ur <- grid::deviceLoc(grid::unit(1, "npc"), grid::unit(1, "npc"))

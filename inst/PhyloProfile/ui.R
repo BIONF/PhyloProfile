@@ -927,6 +927,33 @@ shinyUI(
                         column(
                             12,
                             style = "padding:0px;",
+                            column(
+                                4,
+                                style = "padding:0px;",
+                                radioButtons(
+                                    inputId = "cusPlotMode",
+                                    label = "Plot mode:",
+                                    choices = list(
+                                        "Normal" = "normal", "Fast" = "fast"
+                                    ),
+                                    selected = "normal",
+                                    inline = TRUE
+                                )  %>%
+                                    bsplus::bs_embed_popover(
+                                        title = "",
+                                        content = "Fast mode is only recommended for large data",
+                                        placement = "top",
+                                        trigger = "hover"
+                                    )
+                            ),
+                            column(
+                                8,
+                                uiOutput("cusColorVar.ui")
+                            )
+                        ),
+                        column(
+                            12,
+                            style = "padding:0px;",
                             strong("Select sequence(s) of interest:")
                         ),
 
