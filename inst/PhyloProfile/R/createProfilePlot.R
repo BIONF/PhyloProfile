@@ -97,7 +97,8 @@ createProfilePlot <- function(
         input, output, session, data, clusteredDataHeat, applyCluster, parameters,
         inSeq, inTaxa, rankSelect, inSelect, taxonHighlight, geneHighlight,
         typeProfile, taxDB, superRank, allTaxa, mode = "normal",
-        labelMode = reactive("lca"), speciesTree = reactive(NULL)
+        labelMode = reactive("lca"), speciesTree = reactive(NULL),
+        showInCustomized = NULL
 ) {
     # data for heatmap ---------------------------------------------------------
     dataHeat <- reactive({
@@ -190,20 +191,226 @@ createProfilePlot <- function(
     treeLayoutMain <- reactiveVal(NULL)
     treeLayoutSub <- reactiveVal(NULL)
     addTreeToPlot <- function(
-        p, df, xAxis = parameters()$xAxis, sub = FALSE, store = NULL
+        p, df, xAxis = parameters()$xAxis, sub = FALSE, store = NULL,
+        selected = NULL
     ) {
         if (!is.null(store)) store(NULL)
         if (!sub && mode() == "fast")
             return(p)
         st <- speciesTree()
         if (is.null(st) || is.null(st$tree)) return(p)
+        selTaxa <- if (is.null(selected)) NULL else selected$taxa
+        # box around the data of the selected clade (below the dots)
+        p <- addTreeSelectionBox(p, df, selTaxa, xAxis)
         res <- addSpeciesTreePlot(
             p, df, st$tree, st$taxaMap, xAxis, st$height,
-            returnLayout = TRUE
+            returnLayout = TRUE, highlightTaxa = selTaxa
         )
         if (!is.null(store)) store(res$layout)
         return(res$plot)
     }
+
+    # selected clade of the species tree (click on an internal node) ---------
+    # list(taxa = plot columns/rows of the clade, label = node name)
+    treeSelMain <- reactiveVal(NULL)
+    treeSelSub <- reactiveVal(NULL)
+
+    # box spanning the taxa of the selected clade over all genes. It is put
+    # directly below the first point layer, so the dots stay on top and keep
+    # their colors
+    addTreeSelectionBox <- function(p, df, selTaxa, xAxis) {
+        if (length(selTaxa) == 0) return(p)
+        cols <- levels(droplevels(as.factor(df$supertaxon)))
+        idx <- which(cols %in% selTaxa)
+        if (length(idx) == 0) return(p)
+        lo <- min(idx) - 0.5
+        hi <- max(idx) + 0.5
+        boxLayer <- if (xAxis == "genes") {
+            annotate(
+                "rect", xmin = -Inf, xmax = Inf, ymin = lo, ymax = hi,
+                fill = "#FFC107", alpha = 0.2, colour = "#D98E04",
+                linewidth = 0.6
+            )
+        } else {
+            annotate(
+                "rect", xmin = lo, xmax = hi, ymin = -Inf, ymax = Inf,
+                fill = "#FFC107", alpha = 0.2, colour = "#D98E04",
+                linewidth = 0.6
+            )
+        }
+        pointIdx <- which(vapply(
+            p$layers, function(l) inherits(l$geom, "GeomPoint") ||
+                inherits(l$geom, "GeomScattermore"), logical(1)
+        ))
+        res <- tryCatch({
+            q <- p + boxLayer
+            if (length(pointIdx) > 0) {
+                n <- length(q$layers)
+                ord <- append(seq_len(n - 1), n, after = pointIdx[1] - 1)
+                q$layers <- q$layers[ord]
+            }
+            q
+        }, error = function(e) p + boxLayer)
+        return(res)
+    }
+
+    # click on the tree: select (or deselect) the clade of an internal node
+    handleTreeClick <- function(click, layout, sel) {
+        node <- tryCatch(
+            getTreeNodeAtHover(click, layout), error = function(e) NULL
+        )
+        if (is.null(node)) return() # click outside of the tree area
+        if (is.na(node) || layout$isTip[node]) {
+            sel(NULL)
+            return()
+        }
+        taxa <- layout$descTips[[node]]
+        cur <- sel()
+        if (!is.null(cur) && setequal(cur$taxa, taxa)) {
+            sel(NULL)
+        } else {
+            sel(list(
+                taxa = taxa,
+                label = tryCatch(
+                    getTreeNodeLabel(node, layout), error = function(e) ""
+                )
+            ))
+        }
+    }
+    observeEvent(input$treeClick, {
+        handleTreeClick(input$treeClick, treeLayoutMain(), treeSelMain)
+    })
+    observeEvent(input$subTreeClick, {
+        handleTreeClick(input$subTreeClick, treeLayoutSub(), treeSelSub)
+    })
+    # clear the selection when the shown taxa change
+    observeEvent(
+        tryCatch(levels(as.factor(dataHeat()$supertaxon)),
+                 error = function(e) NULL),
+        { treeSelMain(NULL) }, ignoreInit = TRUE
+    )
+    observeEvent(
+        tryCatch(levels(as.factor(brushedData()$supertaxon)),
+                 error = function(e) NULL),
+        { treeSelSub(NULL) }, ignoreInit = TRUE
+    )
+
+    # info + actions for the selected clade
+    treeSelectionUI <- function(
+        sel, clearId, showId = NULL, genesId = NULL, nPlotGenes = 0,
+        nAllGenes = 0
+    ) {
+        if (is.null(sel)) return(NULL)
+        ns <- session$ns
+        div(
+            class = "pp-tree-sel",
+            style = "margin-top: 5px; display: flex; flex-wrap: wrap;
+                align-items: center; gap: 6px;",
+            tags$style(HTML(
+                ".pp-tree-sel .form-group { margin: 0; }
+                .pp-tree-sel .radio-inline { padding-top: 0; }
+                .pp-tree-sel .radio-inline input[type=radio] {
+                    margin-top: 2px; }"
+            )),
+            # info on its own line, buttons + gene choice on the next line
+            span(style = "flex-basis: 100%;", strong("Selected clade: "),
+                sel$label),
+            actionButton(ns(clearId), "Clear selection", class = "btn-xs"),
+            if (!is.null(showId)) tagList(
+                actionButton(
+                    ns(showId), "Show in Customized profile",
+                    class = "btn-xs"
+                ),
+                if (!is.null(genesId)) div(
+                    style = "margin-left: 6px;",
+                    radioButtons(
+                        ns(genesId), label = NULL, inline = TRUE,
+                        choices = setNames(
+                            c("all", "plot"),
+                            c(
+                                paste0("all genes (", nAllGenes, ")"),
+                                paste0(
+                                    "only genes in this plot (", nPlotGenes,
+                                    ")"
+                                )
+                            )
+                        ),
+                        selected = "plot"
+                    )
+                )
+            )
+        )
+    }
+    # gene IDs shown in the main plot / subplot
+    treeGenesMain <- reactive({
+        df <- tryCatch(dataHeat(), error = function(e) NULL)
+        if (is.null(df) || nrow(df) == 0) return(character(0))
+        unique(as.character(df$geneID))
+    })
+    treeGenesSub <- reactive({
+        df <- tryCatch(brushedData(), error = function(e) NULL)
+        if (is.null(df) || nrow(df) == 0) return(character(0))
+        unique(as.character(df$geneID))
+    })
+    output$treeSelInfo <- renderUI({
+        treeSelectionUI(
+            treeSelMain(), "clearTreeSel",
+            if (is.function(showInCustomized)) "treeSelToCustom" else NULL
+        )
+    })
+    output$subTreeSelInfo <- renderUI({
+        sel <- treeSelSub()
+        if (is.null(sel)) return(NULL)
+        nAll <- length(treeGenesMain())
+        nPlot <- length(treeGenesSub())
+        treeSelectionUI(
+            sel, "clearSubTreeSel",
+            if (is.function(showInCustomized)) "subTreeSelToCustom" else NULL,
+            # offer the gene choice only if the subplot shows a gene subset
+            if (nPlot > 0 && nPlot < nAll) "subTreeSelGenes" else NULL,
+            nPlot, nAll
+        )
+    })
+    observeEvent(input$clearTreeSel, { treeSelMain(NULL) })
+    observeEvent(input$clearSubTreeSel, { treeSelSub(NULL) })
+    observeEvent(input$treeSelToCustom, {
+        req(treeSelMain())
+        if (is.function(showInCustomized)) showInCustomized(treeSelMain()$taxa)
+    })
+    observeEvent(input$subTreeSelToCustom, {
+        req(treeSelSub())
+        genes <- NULL
+        if (identical(input$subTreeSelGenes, "plot")) {
+            genes <- treeGenesSub()
+            if (length(genes) >= length(treeGenesMain())) genes <- NULL
+        }
+        if (is.function(showInCustomized))
+            showInCustomized(treeSelSub()$taxa, genes)
+    })
+
+    # extra plot size (px) for the species tree, so that the tree does not
+    # take space from the profile plot. dim: "height" or "width"
+    treeExtraPx <- function(xAxis, dim) {
+        st <- tryCatch(speciesTree(), error = function(e) NULL)
+        if (is.null(st) || is.null(st$tree)) return(0)
+        if ((dim == "height") != (xAxis == "taxa")) return(0)
+        h <- if (is.null(st$height) || !isTRUE(st$height > 0)) 25
+        else st$height
+        # tree height + gap below the labels + space above the axis title
+        return(round((h + 3) * 72 / 25.4))
+    }
+    mainPlotWidth <- reactive({
+        parameters()$width + treeExtraPx(parameters()$xAxis, "width")
+    })
+    mainPlotHeight <- reactive({
+        parameters()$height + treeExtraPx(parameters()$xAxis, "height")
+    })
+    subPlotWidth <- reactive({
+        input$widthSub + treeExtraPx(input$xAxisSub, "width")
+    })
+    subPlotHeight <- reactive({
+        input$heightSub + treeExtraPx(input$xAxisSub, "height")
+    })
 
     # hover info for the internal nodes of the species tree -------------------
     hoverTaxMatrix <- reactive({ getTaxonomyMatrix(taxDB()) })
@@ -242,16 +449,34 @@ createProfilePlot <- function(
         t <- ifelse(len2 > 0, ((px - x0) * dx + (away - y0) * dy) / len2, 0)
         t <- pmin(pmax(t, 0), 1)
         dist <- sqrt((x0 + t * dx - px)^2 + (y0 + t * dy - away)^2)
-        if (min(dist) > tolerance) return(NULL)
+        if (min(dist) > tolerance) return(NA)
         return(sg$node[which.min(dist)])
     }
 
     # container for a plot with species tree: sends the mouse position on the
     # plot image to input[[inputId]] (throttled) and holds the tooltip
-    treeHoverContainer <- function(plotUI, inputId, tooltipId) {
+    treeHoverContainer <- function(
+        plotUI, inputId, tooltipId, clickId = NULL, selInfoId = NULL
+    ) {
         div(
             class = "pp-tree-hover", `data-input` = inputId,
+            `data-click` = clickId,
             style = "position: relative;",
+            singleton(tags$head(tags$script(HTML(
+                "if (!window.ppTreeClickInit) {
+                    window.ppTreeClickInit = true;
+                    $(document).on('click', '.pp-tree-hover img',
+                        function(e) {
+                            var id = $(this).closest('.pp-tree-hover')
+                                .data('click');
+                            if (!id) return;
+                            var r = this.getBoundingClientRect();
+                            Shiny.setInputValue(id, {
+                                x: e.clientX - r.left, y: e.clientY - r.top
+                            }, {priority: 'event'});
+                        });
+                }"
+            )))),
             singleton(tags$head(tags$script(HTML(
                 "if (!window.ppTreeHoverInit) {
                     window.ppTreeHoverInit = true;
@@ -277,7 +502,8 @@ createProfilePlot <- function(
                 }"
             )))),
             plotUI,
-            uiOutput(tooltipId)
+            uiOutput(tooltipId),
+            if (!is.null(selInfoId)) uiOutput(selInfoId)
         )
     }
 
@@ -286,6 +512,16 @@ createProfilePlot <- function(
         tips <- layout$descTips[[node]]
         if (layout$isTip[node]) return(tips)
         label <- "Unknown"
+        # taxonomy tree: the node is a taxon (ID in nodeLabel)
+        nodeId <- layout$nodeLabel[node]
+        if (!is.null(nodeId) && !is.na(nodeId)) {
+            nl <- hoverNameList()
+            hit <- nl[as.character(nl$ncbiID) == nodeId, ]
+            if (nrow(hit) > 0) return(paste0(
+                hit$fullName[1], " (", hit$rank[1], ") - ", length(tips),
+                " taxa"
+            ))
+        }
         abbr <- layout$repAbbr[tips]
         abbr <- abbr[!is.na(abbr)]
         if (length(abbr) > 0) {
@@ -313,7 +549,7 @@ createProfilePlot <- function(
         node <- tryCatch(
             getTreeNodeAtHover(hover, layout), error = function(e) NULL
         )
-        if (is.null(node)) return(NULL)
+        if (is.null(node) || is.na(node)) return(NULL)
         label <- tryCatch(
             getTreeNodeLabel(node, layout), error = function(e) NULL
         )
@@ -362,7 +598,9 @@ createProfilePlot <- function(
                 else parameters()$height,
                 labelMode()
             )
-            p <- addTreeToPlot(p, dataHeat(), store = treeLayoutMain)
+            p <- addTreeToPlot(
+                p, dataHeat(), store = treeLayoutMain, selected = treeSelMain()
+            )
             if (rtCheck) {
                 checkpointp302 <- Sys.time()
                 print(paste(
@@ -396,12 +634,13 @@ createProfilePlot <- function(
                 shinycssloaders::withSpinner(
                     plotOutput(
                         ns("plot"),
-                        width = parameters()$width,
-                        height = parameters()$height,
+                        width = mainPlotWidth(),
+                        height = mainPlotHeight(),
                         click = ns("plotClick")
                     )
                 ),
-                ns("treeMouse"), ns("treeHoverInfo")
+                ns("treeMouse"), ns("treeHoverInfo"),
+                ns("treeClick"), ns("treeSelInfo")
             )
         }
     })
@@ -422,9 +661,9 @@ createProfilePlot <- function(
                     if (parameters()$xAxis == "taxa") parameters()$width
                     else parameters()$height,
                     labelMode()
-                ), dataHeat()),
-                width = parameters()$width * 0.035,
-                height = parameters()$height * 0.035,
+                ), dataHeat(), selected = treeSelMain()),
+                width = mainPlotWidth() * 0.035,
+                height = mainPlotHeight() * 0.035,
                 units = "cm", dpi = 300, device = "svg", limitsize = FALSE
             )
         }
@@ -577,11 +816,12 @@ createProfilePlot <- function(
             treeHoverContainer(
                 plotOutput(
                     ns("subPlot"),
-                    width = input$widthSub,
-                    height = input$heightSub,
+                    width = subPlotWidth(),
+                    height = subPlotHeight(),
                     click = ns("plotClick")
                 ),
-                ns("subTreeMouse"), ns("subTreeHoverInfo")
+                ns("subTreeMouse"), ns("subTreeHoverInfo"),
+                ns("subTreeClick"), ns("subTreeSelInfo")
             )
         )
     })
@@ -605,7 +845,7 @@ createProfilePlot <- function(
         )
         p <- addTreeToPlot(
             p, brushedData(), subPlotParameters()$xAxis, sub = TRUE,
-            store = treeLayoutSub
+            store = treeLayoutSub, selected = treeSelSub()
         )
         p
     })
@@ -628,11 +868,13 @@ createProfilePlot <- function(
                 labelMode()
             )
             p <- addTreeToPlot(
-                p, brushedData(), subPlotParameters()$xAxis, sub = TRUE
+                p, brushedData(), subPlotParameters()$xAxis, sub = TRUE,
+                selected = treeSelSub()
             )
             ggsave(
                 file, plot = p,
-                width = input$widthSub * 0.035, height = input$heightSub *0.035,
+                width = subPlotWidth() * 0.035,
+                height = subPlotHeight() * 0.035,
                 units = "cm", dpi = 300, device = "svg", limitsize = FALSE
             )
         }

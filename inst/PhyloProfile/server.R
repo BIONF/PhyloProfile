@@ -2642,6 +2642,21 @@ shinyServer(function(input, output, session) {
                     sortedTaxonList = sortedTaxonList,
                     taxDB = getTaxDBpath()
                 )
+                # without user tree / sorted taxon list: sort by the NCBI
+                # taxonomy, so that each taxonomic group is in adjacent columns
+                # (needed for drawing the species tree)
+                userTree <- input$demoData == "preCalcDt" && !is.null(i_treeInput)
+                if (!userTree) userTree <- !is.null(input$inputTree)
+                if (!userTree && is.null(sortedTaxonList)) {
+                    sortedOut <- tryCatch(
+                        sortTaxaByTaxonomy(sortedOut, getTaxDBpath()),
+                        error = function(e) {
+                            message("Taxonomy sorting failed: ",
+                                    conditionMessage(e))
+                            sortedOut
+                        }
+                    )
+                }
             }
             # return
             if (rtCheck) {
@@ -3219,6 +3234,10 @@ shinyServer(function(input, output, session) {
     # legend (see estimatePlotSize()).
     # normal mode: capped at 20000 px
     # fast mode: only shrinks, never exceeds 900 px
+    # mainModeSize: last estimated size, used right away by
+    # getParameterInputMain() when the plot mode is switched. The observer
+    # has a higher priority, so it runs before the plot is redrawn
+    mainModeSize <- reactiveVal(NULL)
     observe({
         req(getMainInput())
         longDataframe <- getMainInput()
@@ -3234,9 +3253,10 @@ shinyServer(function(input, output, session) {
 
         if (!isTRUE(input$autoSizing)) {
             if (fastMode) {
+                mainModeSize(c(maxSize, maxSize))
                 updateNumericInput(session, "width", value = maxSize)
                 updateNumericInput(session, "height", value = maxSize)
-            }
+            } else mainModeSize(NULL)
             return()
         }
 
@@ -3290,6 +3310,8 @@ shinyServer(function(input, output, session) {
                 input, "legendSize", defaultPlotConfig),
             fastMode = fastMode
         )
+        mainModeSize(c(min(maxSize, adaptedSize[3]),
+                       min(maxSize, adaptedSize[2])))
         updateNumericInput(
             session, "width", value = min(maxSize, adaptedSize[3]))
         updateNumericInput(
@@ -3301,7 +3323,7 @@ shinyServer(function(input, output, session) {
                 " --- ",  checkpoint152 - checkpoint151
             ))
         }
-    })
+    }, priority = 10)
 
     # * reset configuration windows of Main plot -------------------------------
     observeEvent(input$resetMainConfig, {
@@ -3320,6 +3342,7 @@ shinyServer(function(input, output, session) {
     })
 
     # * parameters for the main profile plot -----------------------------------
+    lastMainPlotMode <- NULL
     getParameterInputMain <- reactive({
         input$updateBtn
         input$do
@@ -3423,6 +3446,16 @@ shinyServer(function(input, output, session) {
             inputPara$width <- input$width
             inputPara$height <- input$height
         }
+        # switching fast <-> normal redraws the plot without "Update
+        # appearance", using the size estimated for the new mode (the width/
+        # height inputs are only updated after a round trip to the browser)
+        plotMode <- input$plotMode
+        if (!is.null(lastMainPlotMode) && !identical(plotMode, lastMainPlotMode)
+            && !is.null(isolate(mainModeSize()))) {
+            inputPara$width <- isolate(mainModeSize())[1]
+            inputPara$height <- isolate(mainModeSize())[2]
+        }
+        lastMainPlotMode <<- plotMode
         return(inputPara)
     })
 
@@ -3441,35 +3474,37 @@ shinyServer(function(input, output, session) {
     })
 
     # * species tree for aligning to the profile plot ---------------------------
-    # same tree as used for sorting the taxa (input tree or preCalcTree.nw)
-    getSortingTaxaTree <- reactive({
-        inputTaxaTree <- NULL
+    # user tree (if uploaded / given in the config file); otherwise NULL
+    getUserTaxaTree <- reactive({
         if (input$mainInputType != "folder" && input$demoData == "preCalcDt") {
-            if (!is.null(i_treeInput))
-                inputTaxaTree <- ape::read.tree(file = i_treeInput)
+            if (!is.null(i_treeInput)) return(ape::read.tree(file = i_treeInput))
         } else if (
             input$mainInputType != "folder" && !is.null(input$inputTree)
         ) {
-            inputTaxaTree <- ape::read.tree(file = input$inputTree$datapath)
+            return(ape::read.tree(file = input$inputTree$datapath))
         }
-        if (is.null(inputTaxaTree)) {
-            preCalcTree <- paste0(getTaxDBpath(), "/preCalcTree.nw")
-            if (file.exists(preCalcTree)) {
-                inputTaxaTree <- ape::read.tree(file = preCalcTree)
-            } else {
-                inputTaxaTree <- createUnrootedTree(
-                    getTaxonomyMatrix(getTaxDBpath())
-                )
-            }
-        }
-        return(inputTaxaTree)
+        return(NULL)
+    })
+
+    # NCBI taxonomy tree of the input taxa (one representative per supertaxon)
+    getInputTaxonomyTree <- reactive({
+        req(sortedtaxaList())
+        sortedOut <- sortedtaxaList()
+        reps <- sortedOut[!duplicated(as.character(sortedOut$supertaxon)), ]
+        getTaxonomyTree(
+            as.character(reps$abbrName), input$rankSelect, getTaxDBpath()
+        )
     })
 
     getSpeciesTree <- function(show, height) {
         reactive({
             if (isFALSE(show())) return(NULL)
             req(sortedtaxaList())
-            tree <- tryCatch(getSortingTaxaTree(), error = function(e) {
+            # user tree as given, otherwise the NCBI taxonomy tree
+            tree <- tryCatch({
+                userTree <- getUserTaxaTree()
+                if (!is.null(userTree)) userTree else getInputTaxonomyTree()
+            }, error = function(e) {
                 message("Species tree not drawn: loading tree failed: ",
                         conditionMessage(e))
                 NULL
@@ -3481,6 +3516,47 @@ shinyServer(function(input, output, session) {
                 height = height()
             )
         })
+    }
+
+    # * show taxa of a clade selected in the species tree in the customized
+    # profile (all genes, selected taxa) ---------------------------------------
+    treeTaxaForCustom <- reactiveVal(NULL)
+    showTaxaInCustomized <- function(taxa, genes = NULL) {
+        if (length(taxa) == 0) return()
+        treeTaxaForCustom(taxa)
+        rv2$selectedTaxa <- taxa
+        allTaxa <- levels(factor(inputTaxonName()$fullName))
+        updateSelectizeInput(
+            session, "inTaxa", choices = c("all", allTaxa), selected = taxa
+        )
+        # genes: NULL = all genes, otherwise only the given gene IDs (e.g.
+        # genes of the subplot selected from the fast-mode main plot)
+        if (length(genes) > 0) {
+            genes <- as.character(genes)
+            if (length(genes) <= 1000) {
+                updateSelectizeInput(
+                    session, "inSeq", server = TRUE, label = NULL,
+                    choices = c(setNames("all", "all"), getAllGenes()),
+                    selected = genes
+                )
+            } else {
+                lab <- paste("all", length(genes), "selected seqs")
+                updateSelectizeInput(
+                    session, "inSeq", server = TRUE, label = NULL,
+                    choices = lab, selected = lab
+                )
+            }
+            rv2$selectedSeq <- genes
+        } else {
+            updateSelectizeInput(
+                session, "inSeq", server = TRUE, label = NULL,
+                choices = c(setNames("all", "all"), getAllGenes()),
+                selected = "all"
+            )
+            rv2$selectedSeq <- "all"
+        }
+        if (!isTruthy(w$doCusPlot)) w$doCusPlot <- 1
+        updateTabsetPanel(session, "tabs", selected = "Customized profile")
     }
 
     # * plot main profile ------------------------------------------------------
@@ -3504,7 +3580,8 @@ shinyServer(function(input, output, session) {
         mode = reactive(input$plotMode),
         speciesTree = getSpeciesTree(
             reactive(input$showSpeciesTree), reactive(input$speciesTreeHeight)
-        )
+        ),
+        showInCustomized = showTaxaInCustomized
     )
 
     # ======================== CUSTOMIZED PROFILE TAB ==========================
@@ -3616,6 +3693,9 @@ shinyServer(function(input, output, session) {
         ))
     })
 
+    # a new selection via "Browse..." replaces the taxa from the species tree
+    observeEvent(input$applyCusTaxa, { treeTaxaForCustom(NULL) })
+
     cusTaxaName <- callModule(
         selectTaxonRank,
         "selectTaxonRank",
@@ -3663,6 +3743,14 @@ shinyServer(function(input, output, session) {
         } else {
             choice <- inputTaxonName()
             out <- c("all", as.list(levels(factor(choice$fullName))))
+            # taxa of a clade selected in the species tree of the main profile
+            treeTaxa <- treeTaxaForCustom()
+            if (!is.null(treeTaxa)) {
+                rv2$selectedTaxa <- treeTaxa
+                return(selectizeInput(
+                    "inTaxa", "", out, selected = treeTaxa, multiple = TRUE
+                ))
+            }
             if (!is.null(input$applyCusTaxa) && input$applyCusTaxa == TRUE) {
                 out <- cusTaxaName()
                 rv2$selectedTaxa <- out
@@ -3839,15 +3927,18 @@ shinyServer(function(input, output, session) {
     # same estimate as for the main plot (see estimatePlotSize()).
     # normal mode: capped at 20000 px
     # fast mode:   only shrinks, never exceeds 900 px
+    # cusModeSize: same as mainModeSize, for getParameterInputCustomized()
+    cusModeSize <- reactiveVal(NULL)
     observe({
         req(input$cusPlotMode)
         fastMode <- input$cusPlotMode == "fast"
         maxSize <- if (fastMode) 900 else 20000
         if (!isTRUE(input$selectedAutoSizing)) {
             if (fastMode) {
+                cusModeSize(c(maxSize, maxSize))
                 updateNumericInput(session, "selectedWidth", value = maxSize)
                 updateNumericInput(session, "selectedHeight", value = maxSize)
-            }
+            } else cusModeSize(NULL)
             return()
         }
         info <- cusSubsetInfo()
@@ -3885,11 +3976,13 @@ shinyServer(function(input, output, session) {
             legendPos = legendPos, legendSize = sel("legendSize"),
             fastMode = fastMode
         )
+        cusModeSize(c(min(maxSize, adaptedSize[3]),
+                      min(maxSize, adaptedSize[2])))
         updateNumericInput(
             session, "selectedWidth", value = min(maxSize, adaptedSize[3]))
         updateNumericInput(
             session, "selectedHeight", value = min(maxSize, adaptedSize[2]))
-    })
+    }, priority = 10)
 
     # * reset configuration windows of Customized plot -------------------------
     observeEvent(input$resetSelectedConfig, {
@@ -3908,6 +4001,7 @@ shinyServer(function(input, output, session) {
     })
 
     # * parameters for the customized profile plot -----------------------------
+    lastCusPlotMode <- NULL
     getParameterInputCustomized <- reactive({
         input$plotCustom
 
@@ -3965,6 +4059,25 @@ shinyServer(function(input, output, session) {
             if (isTRUE(input$selectedAutoSizing)) {
                 inputPara$width <- input$selectedWidth
                 inputPara$height <- input$selectedHeight
+            }
+        }
+        # switching fast <-> normal redraws the plot without "Update
+        # appearance", using the size estimated for the new mode
+        cusMode <- input$cusPlotMode
+        if (!is.null(lastCusPlotMode) && !identical(cusMode, lastCusPlotMode)
+            && !is.null(isolate(cusModeSize()))) {
+            inputPara$width <- isolate(cusModeSize())[1]
+            inputPara$height <- isolate(cusModeSize())[2]
+        }
+        lastCusPlotMode <<- cusMode
+        # auto sizing: always use the latest size estimate, so that a new
+        # taxa/gene subset (e.g. a clade sent from the species tree) is drawn
+        # in the right size without "Update appearance"
+        if (isTRUE(isolate(input$selectedAutoSizing))) {
+            cusSize <- cusModeSize()
+            if (!is.null(cusSize)) {
+                inputPara$width <- cusSize[1]
+                inputPara$height <- cusSize[2]
             }
         }
         return(inputPara)

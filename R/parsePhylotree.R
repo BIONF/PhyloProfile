@@ -151,3 +151,67 @@ taxa2dist <- function(x, varstep = FALSE, check = TRUE, labels) {
                 -- was this intended?")
     out
 }
+
+#' Sort input taxa by the NCBI taxonomy
+#' @description Re-order the (super)taxa of a sorted taxon list (output of
+#' sortInputTaxa) by a taxonomy tree (see getTaxonomyTree), so that every
+#' taxonomic group is in adjacent columns. The first taxon (reference) stays
+#' first and the groups keep their current relative order as far as possible.
+#' @export
+#' @param sortedTaxa sorted taxon list (output of sortInputTaxa)
+#' @param taxDB path to the taxonomy database (taxonomyMatrix.txt)
+#' @return The sorted taxon list with new supertaxon indices
+#' @author Vinh Tran tran@bio.uni-frankfurt.de
+#' @seealso \code{\link{sortInputTaxa}}, \code{\link{getTaxonomyTree}}
+#' @examples
+#' data("ppTaxonomyMatrix", package = "PhyloProfile")
+#' taxonIDs <- c("ncbi10020", "ncbi10090", "ncbi9606", "ncbi7227")
+#' sortedTaxa <- sortInputTaxa(
+#'     taxonIDs, "species", "Homo sapiens", NULL, NULL, NULL
+#' )
+#' sortTaxaByTaxonomy(sortedTaxa)
+
+sortTaxaByTaxonomy <- function(sortedTaxa = NULL, taxDB = NULL) {
+    if (is.null(sortedTaxa) || nrow(sortedTaxa) < 3) return(sortedTaxa)
+    supertaxon <- as.character(sortedTaxa$supertaxon)
+    abbr <- as.character(sortedTaxa$abbrName)
+    # current order of the taxa (by supertaxon index, then row order)
+    curOrder <- unique(
+        abbr[order(match(supertaxon, levels(as.factor(supertaxon))))]
+    )
+    tree <- getTaxonomyTree(curOrder, workingRank = "", taxDB = taxDB)
+    nTip <- length(tree$tip.label)
+    children <- split(tree$edge[, 2], tree$edge[, 1])
+    # first (minimum) current position of the taxa below each node
+    firstPos <- rep(Inf, nTip + tree$Nnode)
+    firstPos[seq_len(nTip)] <- match(tree$tip.label, curOrder)
+    po <- ape::reorder.phylo(tree, "postorder")$edge
+    for (i in seq_len(nrow(po)))
+        firstPos[po[i, 1]] <- min(firstPos[po[i, 1]], firstPos[po[i, 2]])
+    # depth-first: children ordered by their first current position, so the
+    # reference taxon stays first and groups keep their relative order
+    out <- integer(0)
+    stack <- nTip + 1
+    while (length(stack) > 0) {
+        node <- stack[1]
+        stack <- stack[-1]
+        if (node <= nTip) {
+            out <- c(out, node)
+        } else {
+            ch <- children[[as.character(node)]]
+            stack <- c(ch[order(firstPos[ch])], stack)
+        }
+    }
+    newOrder <- c(tree$tip.label[out], setdiff(curOrder, tree$tip.label))
+    # new index prefix of the supertaxa (e.g. 100001_) in the new order
+    supOrder <- unique(supertaxon[match(newOrder, abbr)])
+    newLabel <- paste0(
+        100000 + seq_along(supOrder), "_",
+        substr(supOrder, 8, nchar(supOrder))
+    )
+    sortedTaxa$supertaxon <- factor(newLabel[match(supertaxon, supOrder)])
+    sortedTaxa <- sortedTaxa[order(
+        as.integer(sortedTaxa$supertaxon), match(abbr, newOrder)), ]
+    rownames(sortedTaxa) <- NULL
+    return(sortedTaxa)
+}

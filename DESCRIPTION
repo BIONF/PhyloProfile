@@ -1,6 +1,6 @@
 Package: PhyloProfile
-Version: 2.7.3
-Date: 2026-11-29
+Version: 2.7.4
+Date: 2026-12-02
 Title: PhyloProfile
 Authors@R: c(
     person("Vinh", "Tran", role = c("aut", "cre"), email = "v.tran@ub.uni-frankfurt.de", comment=c(ORCID="0000-0001-6772-7595")),

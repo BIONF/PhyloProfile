@@ -711,7 +711,7 @@ shinyUI(
                                     "file. Taxa are ordered by their taxonomic",
                                     "distance to the selected reference."
                                 ),
-                                placement = "bottom",
+                                placement = "right",
                                 trigger = "hover"
                             ),
                         uiOutput("numberOfInputTaxa.ui"),

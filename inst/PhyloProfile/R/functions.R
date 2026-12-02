@@ -261,10 +261,13 @@ estimatePlotSize <- function(
     cell <- 12 * max(1 + dotZoom, 0.25)
     panelH <- max(100, (nY + 1.2) * cell)
     panelW <- max(100, (nX + 1.2) * cell)
-    # axis titles + outer plot margin
+    # outer plot margin (+ axis titles, only shown in fast mode)
     top <- 10; right <- 10
-    bottom <- 10 + 1.6 * xSize
-    left <- 10 + 1.6 * ySize
+    bottom <- 10; left <- 10
+    if (fastMode) {
+        bottom <- bottom + 1.6 * xSize
+        left <- left + 1.6 * ySize
+    }
     # axis tick labels (hidden in fast mode)
     if (!fastMode) {
         a <- xAngle * pi / 180

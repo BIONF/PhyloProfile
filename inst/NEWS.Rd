@@ -12,7 +12,10 @@
           and drawn as a cladogram
         \item Hover over a branch to show the name and rank of the lowest
           common taxon of that node
-        \item New function \code{addSpeciesTreePlot()}
+        \item Click on a internal node to select the taxa and show them in the
+          customized profile
+        \item New functions \code{addSpeciesTreePlot()}, 
+          \code{getTaxonomyTree()}, \code{sortTaxaByTaxonomy()}
       }
     \item \strong{New taxa handling}
       \itemize{

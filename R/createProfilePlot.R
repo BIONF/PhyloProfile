@@ -277,13 +277,13 @@ heatmapPlotting <- function(data = NULL, parm = NULL){
     if (!(is.null(parm$geneIdType))) {
         if (parm$geneIdType == "geneName") data$geneID <- data$geneName
     }
-    # create a canvas
+    # create a canvas. No axis titles: gene IDs and taxon names are shown as
+    # tick labels (axis titles are only used in fast mode)
     if (parm$xAxis == "genes") {
-        p <- ggplot(data,aes(x=geneID, y=supertaxon)) +
-            labs(x = "Gene ID", y = "Taxon")
+        p <- ggplot(data,aes(x=geneID, y=supertaxon)) + labs(x = NULL, y = NULL)
     } else {
         p <- ggplot(data, aes(y = geneID, x = supertaxon)) +
-            labs(y = "Gene ID", x = "Taxon")
+            labs(x = NULL, y = NULL)
     }
     # create geom_tile & scale_fill_gradient for var2 OR gene category
     if (parm$colorByGroup == TRUE) {
@@ -403,8 +403,6 @@ heatmapPlotting <- function(data = NULL, parm = NULL){
             vjust = vjustValue
         ),
         axis.text.y = element_text(size = parm$ySize),
-        axis.title.x = element_text(size = parm$xSize),
-        axis.title.y = element_text(size = parm$ySize),
         legend.title = element_text(size = parm$legendSize),
         legend.text = element_text(size = parm$legendSize),
         legend.position = parm$mainLegend)
@@ -768,11 +766,11 @@ addRankDivisionPlot <- function(
         if (refLine == TRUE) {
             # guideline for separating ref species
             if (xAxis == "genes") {
-                profilePlot <- profilePlot + labs(y = "Taxon") +
+                profilePlot <- profilePlot +
                     geom_hline(yintercept = 0.5, colour = lineColor) +
                     geom_hline(yintercept = 1.5, colour = lineColor)
             } else
-                profilePlot <- profilePlot + labs(x = "Taxon") +
+                profilePlot <- profilePlot +
                     geom_vline(xintercept = 0.5, colour = lineColor) +
                     geom_vline(xintercept = 1.5, colour = lineColor)
         }
@@ -991,13 +989,154 @@ addRankDivisionPlot <- function(
     }
 }
 
+#' Create a taxonomy tree (NCBI taxonomy) for a list of taxa
+#' @description Build a rooted tree from the taxonomy matrix, in which every
+#' internal node is a real taxon (e.g. Mammalia, Chordata, Metazoa). Nodes can
+#' have more than two children, and lineages without branching are collapsed
+#' to their lowest branching taxon. The root is the lowest common ancestor of
+#' the input taxa.
+#' @export
+#' @usage getTaxonomyTree(abbrNames, workingRank = "species", taxDB = NULL)
+#' @param abbrNames taxon IDs in the format of the taxonomy matrix (e.g.
+#' ncbi9606). One representative per taxon of the working rank
+#' @param workingRank taxonomy rank of the plotted taxa (e.g. "species",
+#' "order"). Only ranks above it are used for the internal nodes
+#' @param taxDB path to the taxonomy database (taxonomyMatrix.txt)
+#' @return A "phylo" object with abbrNames as tip labels and taxon IDs as
+#' node labels. Additional elements: isTaxonomy = TRUE, nodeLevel (taxonomic
+#' level of each node, named by taxon ID; main ranks have integer levels
+#' counted from the working rank) and rankGuides (level and name of the main
+#' ranks)
+#' @author Vinh Tran tran@bio.uni-frankfurt.de
+#' @seealso \code{\link{addSpeciesTreePlot}}, \code{\link{getTaxonomyMatrix}}
+#' @examples
+#' taxDB <- paste(
+#'     system.file(package = "PhyloProfile"), "PhyloProfile/data", sep = "/"
+#' )
+#' tree <- getTaxonomyTree(
+#'     c("ncbi9606", "ncbi10090", "ncbi7227", "ncbi559292"), taxDB = taxDB
+#' )
+
+getTaxonomyTree <- function(
+        abbrNames = NULL, workingRank = "species", taxDB = NULL
+) {
+    if (is.null(abbrNames) || length(abbrNames) < 2)
+        stop("At least 2 taxa are required!")
+    abbrNames <- unique(as.character(abbrNames))
+    taxMatrix <- getTaxonomyMatrix(taxDB)
+    rankCols <- setdiff(colnames(taxMatrix),c("abbrName", "ncbiID", "fullName"))
+    startIdx <- match(workingRank, rankCols)
+    if (is.na(startIdx)) startIdx <- 0
+    upperIdx <- seq_along(rankCols)[seq_along(rankCols) > startIdx]
+    rowIdx <- match(abbrNames, as.character(taxMatrix$abbrName))
+    if (anyNA(rowIdx)) {
+        message(
+            "Taxa not found in the taxonomy matrix: ",
+            paste(abbrNames[is.na(rowIdx)], collapse = ", ")
+        )
+        abbrNames <- abbrNames[!is.na(rowIdx)]
+        rowIdx <- rowIdx[!is.na(rowIdx)]
+    }
+    nTip <- length(abbrNames)
+    if (nTip < 2) stop("At least 2 taxa are required!")
+    # lineage of each taxon (low -> high). Missing ranks are filled with the
+    # lower taxon, so the first occurrence of an ID is its real rank (column)
+    idCol <- list()
+    parentOf <- list()
+    tipParent <- character(nTip)
+    for (i in seq_len(nTip)) {
+        v <- as.character(unlist(taxMatrix[rowIdx[i], rankCols[upperIdx]]))
+        colPos <- upperIdx
+        ok <- !is.na(v) & v != ""
+        v <- v[ok]
+        colPos <- colPos[ok]
+        first <- !duplicated(v)
+        v <- v[first]
+        colPos <- colPos[first]
+        if (length(v) == 0) stop("No lineage found for ", abbrNames[i])
+        tipParent[i] <- v[1]
+        for (k in seq_along(v)) {
+            if (is.null(idCol[[v[k]]])) idCol[[v[k]]] <- colPos[k]
+            if (k < length(v)) parentOf[[v[k]]] <- v[k + 1]
+        }
+    }
+    # children of each node (taxon IDs; tips as "tip:<index>")
+    children <- list()
+    parentVec <- c(tipParent, unlist(parentOf, use.names = FALSE))
+    childVec <- c(paste0("tip:", seq_len(nTip)), names(parentOf))
+    for (k in seq_along(childVec)) {
+        children[[parentVec[k]]] <- unique(
+            c(children[[parentVec[k]]], childVec[k])
+        )
+    }
+    # top node: the one without parent
+    allIds <- names(idCol)
+    top <- allIds[!(allIds %in% names(parentOf))]
+    if (length(top) != 1) stop("Taxa do not share a common root!")
+    # build the phylo object; single-child chains are collapsed
+    isTip <- function(key) startsWith(key, "tip:")
+    # recursive builder; the tree state (edges, node IDs, next node number)
+    # is passed in and returned instead of being modified in the parent env
+    addNode <- function(key, st) {
+        while (!isTip(key) && length(children[[key]]) == 1)
+            key <- children[[key]]
+        if (isTip(key))
+            return(list(num = as.integer(sub("tip:", "", key)), st = st))
+        num <- st$nextNode
+        st$nextNode <- num + 1
+        st$nodeIds[num - nTip] <- key
+        for (ch in children[[key]]) {
+            res <- addNode(ch, st)
+            st <- res$st
+            st$edges <- rbind(st$edges, c(num, res$num))
+        }
+        return(list(num = num, st = st))
+    }
+    built <- addNode(top, list(
+        edges = matrix(integer(0), ncol = 2), nodeIds = character(0),
+        nextNode = nTip + 1
+    ))$st
+    edges <- built$edges
+    nodeIds <- built$nodeIds
+    tree <- list(
+        edge = edges, tip.label = abbrNames, Nnode = length(nodeIds),
+        node.label = nodeIds
+    )
+    class(tree) <- "phylo"
+    # taxonomic level of the nodes: main ranks get integer levels (working
+    # rank = 0), other ranks lie in between according to their column
+    mainRanks <- c(
+        "strain", "species", "genus", "family", "order", "class", "phylum",
+        "kingdom", "superkingdom", "domain", "realm"
+    )
+    mainIdx <- match(mainRanks, rankCols)
+    keepMain <- !is.na(mainIdx) & mainIdx > startIdx
+    mainIdx <- mainIdx[keepMain]
+    mainName <- mainRanks[keepMain]
+    o <- order(mainIdx)
+    mainIdx <- mainIdx[o]
+    mainName <- mainName[o]
+    refX <- c(startIdx, mainIdx, length(rankCols) + 1)
+    refY <- c(0, seq_along(mainIdx), length(mainIdx) + 1)
+    nodeCol <- unlist(idCol[nodeIds])
+    tree$nodeLevel <- stats::setNames(
+        stats::approx(refX, refY, xout = nodeCol, rule = 2)$y, nodeIds
+    )
+    tree$rankGuides <- data.frame(
+        level = seq_along(mainIdx), rank = mainName, stringsAsFactors = FALSE
+    )
+    tree$isTaxonomy <- TRUE
+    return(tree)
+}
+
 #' Add a species tree aligned to the taxon columns (rows) of a profile plot
 #' @description Draw a (cladogram) species tree outside the plot panel so that
 #' each tip sits exactly at the position of its (super)taxon.
 #' @export
 #' @usage addSpeciesTreePlot(profilePlot = NULL, plotDf = NULL, tree = NULL,
 #'     taxaMap = NULL, xAxis = "taxa", height = 25,
-#'     lineColor = "gray30", lineWidth = 0.5, returnLayout = FALSE)
+#'     lineColor = "gray30", lineWidth = 0.5, returnLayout = FALSE,
+#'     rankAligned = TRUE, highlightTaxa = NULL, highlightColor = "#D98E04")
 #' @param profilePlot initial (highlighted) profile plot
 #' @param plotDf dataframe used for the profile plot (needs a "supertaxon"
 #' column)
@@ -1012,6 +1151,12 @@ addRankDivisionPlot <- function(
 #' @param height height of the tree in mm
 #' @param lineColor color of the tree branches
 #' @param lineWidth line width of the tree branches
+#' @param rankAligned for a taxonomy tree (see \code{\link{getTaxonomyTree}}):
+#' place nodes of the same taxonomic rank at the same depth and show the rank
+#' names with guide lines. Default = TRUE
+#' @param highlightTaxa taxa (plot columns/rows) of a selected clade. Its
+#' branches are drawn in highlightColor. Default = NULL
+#' @param highlightColor color of the highlighted branches
 #' @param returnLayout if TRUE, return a list of the plot and the tree layout
 #' (branch segments in data units / mm, tips below each node), e.g. for
 #' showing node information on hover. Default = FALSE
@@ -1032,9 +1177,15 @@ addRankDivisionPlot <- function(
 addSpeciesTreePlot <- function(
         profilePlot = NULL, plotDf = NULL, tree = NULL, taxaMap = NULL,
         xAxis = "taxa", height = 25,
-        lineColor = "gray30", lineWidth = 0.5, returnLayout = FALSE
+        lineColor = "gray30", lineWidth = 0.5, returnLayout = FALSE,
+        rankAligned = TRUE, highlightTaxa = NULL, highlightColor = "#D98E04"
 ) {
     if (is.null(profilePlot)) stop("Profile plot cannot be NULL!")
+    # taxonomy tree (from getTaxonomyTree): already rooted, internal nodes are
+    # taxa (node.label = taxon IDs) with taxonomic levels
+    isTaxonomy <- isTRUE(tree$isTaxonomy)
+    taxLevel <- tree$nodeLevel
+    rankGuides <- tree$rankGuides
     out <- function(p, layout = NULL) {
         if (isTRUE(returnLayout)) return(list(plot = p, layout = layout))
         return(p)
@@ -1098,8 +1249,15 @@ addSpeciesTreePlot <- function(
         tree <- ape::keep.tip(tree, cols)
     tree <- ape::collapse.singles(tree)
     # root using the first taxon (reference), the same way as sortInputTaxa
-    tree <- ape::root(tree, outgroup = cols[1], resolve.root = TRUE)
+    # (not for the taxonomy tree, which is rooted at the common ancestor)
+    if (!isTaxonomy)
+        tree <- ape::root(tree, outgroup = cols[1], resolve.root = TRUE)
     tree <- ape::reorder.phylo(tree, "postorder")
+    nodeLabel <- c(
+        rep(NA_character_, length(tree$tip.label)),
+        if (is.null(tree$node.label)) rep(NA_character_, tree$Nnode)
+        else as.character(tree$node.label)
+    )
     if (!exists("repAbbr", inherits = FALSE))
         repAbbr <- stats::setNames(rep(NA_character_, nCol), cols)
     # rectangular cladogram layout: tip i at position i (= its column)
@@ -1130,6 +1288,23 @@ addSpeciesTreePlot <- function(
         descTips[[p]] <- c(descTips[[p]], descTips[[ch]])
     }
     pos[rootNode] <- (minChild[rootNode] + maxChild[rootNode]) / 2
+    # taxonomy tree: node depth by taxonomic level (same rank = same depth)
+    guides <- NULL
+    if (isTaxonomy && isTRUE(rankAligned) && !is.null(taxLevel)) {
+        lv <- c(rep(0, nTip), unname(taxLevel[nodeLabel[-seq_len(nTip)]]))
+        if (!anyNA(lv)) {
+            # parents must be above their children (postorder: children first)
+            for (i in seq_len(nrow(e))) {
+                if (lv[e[i,1]] <= lv[e[i,2]]) lv[e[i,1]] <- lv[e[i,2]] + 0.25
+            }
+            depth <- lv
+            if (!is.null(rankGuides) && nrow(rankGuides) > 0) {
+                used <- round(depth[(nTip + 1):nNode], 6)
+                guides <- rankGuides[round(rankGuides$level, 6) %in% used, ]
+                guides <- guides[guides$level <= max(depth), , drop = FALSE]
+            }
+        }
+    }
     # every clade must cover a contiguous block of columns, otherwise the
     # tree cannot be drawn without crossing branches
     inner <- (nTip + 1):nNode
@@ -1170,14 +1345,23 @@ addSpeciesTreePlot <- function(
         cl = "ppSpeciesTree", labels = cols, labelStyle = labelStyle,
         isGenes = isGenes, nCol = nCol, gap = gap, height = height,
         maxDepth = max(depth), lineColor = lineColor, lineWidth = lineWidth,
+        guides = guides, highlightColor = highlightColor,
         seg = data.frame(
             a0 = c(pos[e[, 2]], minChild[inner]),
             a1 = c(pos[e[, 2]], maxChild[inner]),
             d0 = c(depth[e[, 2]], depth[inner]),
-            d1 = c(depth[e[, 1]], depth[inner])
+            d1 = c(depth[e[, 1]], depth[inner]),
+            hl = vapply(c(e[, 2], inner), function(n) {
+                length(highlightTaxa)>0 && all(descTips[[n]] %in% highlightTaxa)
+            }, logical(1))
         ),
         drawInfo = drawInfo
     )
+    # the tree space is reserved via the axis title margin, so an empty
+    # title is needed when the plot has none (normal mode)
+    titleAxis <- if (isGenes) "y" else "x"
+    if (is.null(profilePlot$labels[[titleAxis]]))
+        profilePlot$labels[[titleAxis]] <- ""
     if (isGenes) {
         profilePlot <- profilePlot +
             annotation_custom(
@@ -1214,6 +1398,7 @@ addSpeciesTreePlot <- function(
         isTip = seq_len(nNode) <= nTip,
         descTips = descTips,
         repAbbr = repAbbr,
+        nodeLabel = nodeLabel,
         drawInfo = drawInfo
     )
     return(out(profilePlot, layout))
@@ -1253,19 +1438,63 @@ makeContent.ppSpeciesTree <- function(x) {
     gp <- grid::gpar(
         col = x$lineColor, lwd = x$lineWidth * .pt, lineend = "square"
     )
-    sg <- x$seg
-    seg <- if (x$isGenes) {
-        grid::segmentsGrob(
-            x0 = away(sg$d0), x1 = away(sg$d1),
-            y0 = along(sg$a0), y1 = along(sg$a1), gp = gp
+    makeSeg <- function(sg, gp) {
+        if (x$isGenes) {
+            grid::segmentsGrob(
+                x0 = away(sg$d0), x1 = away(sg$d1),
+                y0 = along(sg$a0), y1 = along(sg$a1), gp = gp
+            )
+        } else {
+            grid::segmentsGrob(
+                x0 = along(sg$a0), x1 = along(sg$a1),
+                y0 = away(sg$d0), y1 = away(sg$d1), gp = gp
+            )
+        }
+    }
+    hl <- if (is.null(x$seg$hl)) rep(FALSE, nrow(x$seg)) else x$seg$hl
+    # (one of the two sets can be empty, e.g. when the whole tree is selected)
+    children <- grid::gList()
+    if (any(!hl))
+        children <- grid::gList(makeSeg(x$seg[!hl, , drop = FALSE], gp))
+    if (any(hl)) {
+        gpHl <- grid::gpar(
+            col = x$highlightColor, lwd = x$lineWidth * 2.5 * .pt,
+            lineend = "square"
         )
-    } else {
-        grid::segmentsGrob(
-            x0 = along(sg$a0), x1 = along(sg$a1),
-            y0 = away(sg$d0), y1 = away(sg$d1), gp = gp
+        children <- grid::gList(
+            children, makeSeg(x$seg[hl, , drop = FALSE], gpHl)
         )
     }
-
+    # dashed guide lines and names of the taxonomic ranks (taxonomy tree)
+    gd <- x$guides
+    if (!is.null(gd) && nrow(gd) > 0) {
+        gpGuide <- grid::gpar(col = "gray75", lwd = 0.5, lty = "dashed")
+        gpRank <- grid::gpar(col = "gray45", fontsize = max(6, st$size - 1))
+        if (x$isGenes) {
+            guideLines <- grid::segmentsGrob(
+                x0 = away(gd$level), x1 = away(gd$level),
+                y0 = grid::unit(0, "npc"), y1 = grid::unit(1, "npc"),
+                gp = gpGuide
+            )
+            rankText <- grid::textGrob(
+                gd$rank, x = away(gd$level),
+                y = grid::unit(1, "npc") + grid::unit(1, "mm"),
+                rot = 90, hjust = 0, gp = gpRank
+            )
+        } else {
+            guideLines <- grid::segmentsGrob(
+                x0 = grid::unit(0, "npc"), x1 = grid::unit(1, "npc"),
+                y0 = away(gd$level), y1 = away(gd$level), gp = gpGuide
+            )
+            rankText <- grid::textGrob(
+                gd$rank, x = grid::unit(0, "npc") - grid::unit(1, "mm"),
+                y = away(gd$level), hjust = 1, gp = gpRank
+            )
+        }
+        children <- do.call(
+            grid::gList, c(list(guideLines), as.list(children), list(rankText))
+        )
+    }
     tryCatch({
         ll <- grid::deviceLoc(grid::unit(0, "npc"), grid::unit(0, "npc"))
         ur <- grid::deviceLoc(grid::unit(1, "npc"), grid::unit(1, "npc"))
@@ -1276,5 +1505,5 @@ makeContent.ppSpeciesTree <- function(x) {
         x$drawInfo$top <- as.numeric(ur$y)
         x$drawInfo$devHeight <- grDevices::dev.size("in")[2]
     }, error = function(e) NULL)
-    grid::setChildren(x, grid::gList(seg))
+    grid::setChildren(x, children)
 }

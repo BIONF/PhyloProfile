@@ -6,7 +6,8 @@
 \usage{
 addSpeciesTreePlot(profilePlot = NULL, plotDf = NULL, tree = NULL,
     taxaMap = NULL, xAxis = "taxa", height = 25,
-    lineColor = "gray30", lineWidth = 0.5, returnLayout = FALSE)
+    lineColor = "gray30", lineWidth = 0.5, returnLayout = FALSE,
+    rankAligned = TRUE, highlightTaxa = NULL, highlightColor = "#D98E04")
 }
 \arguments{
 \item{profilePlot}{initial (highlighted) profile plot}
@@ -34,6 +35,15 @@ labels of the y-axis for "genes", so the labels are the leaf names}
 \item{returnLayout}{if TRUE, return a list of the plot and the tree layout
 (branch segments in data units / mm, tips below each node), e.g. for
 showing node information on hover. Default = FALSE}
+
+\item{rankAligned}{for a taxonomy tree (see \code{\link{getTaxonomyTree}}):
+place nodes of the same taxonomic rank at the same depth and show the rank
+names with guide lines. Default = TRUE}
+
+\item{highlightTaxa}{taxa (plot columns/rows) of a selected clade. Its
+branches are drawn in highlightColor. Default = NULL}
+
+\item{highlightColor}{color of the highlighted branches}
 }
 \value{
 A profile plot with the species tree as a ggplot object. If the
@@ -42,9 +52,7 @@ unchanged (with a message)
 }
 \description{
 Draw a (cladogram) species tree outside the plot panel so that
-each tip sits exactly at the position of its (super)taxon. The tree is
-added as an annotation (no scale training), therefore the coordinates of
-the data points stay unchanged and click/brush events keep working.
+each tip sits exactly at the position of its (super)taxon.
 }
 \examples{
 data("finalProcessedProfile", package="PhyloProfile")
