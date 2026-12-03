@@ -4315,20 +4315,24 @@ shinyServer(function(input, output, session) {
     dimRedCoord <- reactive({
         req(renameLabelsDimRed())
         input$plotDimRed
+        # switching between 2D (ggplot) and 3D (plotly) recomputes directly
+        plotDim <- ifelse(input$dimRedPlotType == "ggplot", "2d", "3d")
         params <- isolate(list(
             type = input$dimRedType,
             dataType = input$dimRedDataType,
             reductionTechnique = input$reductionTechnique,
             tsneIter = input$tsneIter,
             randomSeed = input$randomSeed,
-            dim = ifelse(input$dimRedPlotType == "ggplot", 2, 3)
+            dim = plotDim,
+            uniqueProfiles = input$umapUniqueProfiles
         ))
         set.seed(params$randomSeed)
         withProgress(
             message = "Performing dimension reduction...", value = 0.5, {
                 dimRedData.coord <- dimReduction(renameLabelsDimRed(),
                     params$type, params$dataType, params$randomSeed,
-                    params$reductionTechnique, params$dim, params$tsneIter
+                    params$reductionTechnique, params$dim, params$tsneIter,
+                    uniqueProfiles = !isFALSE(params$uniqueProfiles)
                 )
                 return(dimRedData.coord)
             }
@@ -4408,7 +4412,11 @@ shinyServer(function(input, output, session) {
                     transparent = input$dimRedDotAlpha,
                     textSize = input$dimRedPlot.textsize, font = input$font,
                     highlightTaxa = input$highlightDimRedTaxa,
-                    dotZoom = input$dimRedPlot.dotzoom
+                    dotZoom = input$dimRedPlot.dotzoom,
+                    autoDotZoom = input$dimRedPlot.autoDotZoom,
+                    plotWidth = input$dimRedPlot.width,
+                    plotHeight = input$dimRedPlot.height,
+                    xlim = ranges$x, ylim = ranges$y
                 )
                 g + coord_cartesian(
                     xlim = ranges$x, ylim = ranges$y, expand = TRUE
@@ -4426,6 +4434,8 @@ shinyServer(function(input, output, session) {
         req(getMainInput())
         options(htmlwidgets.TOJSON_ARGS = NULL)
         if(is.null(getMainInput())) stop("Input data is NULL!")
+        # wait until the 3D coordinates are computed (after switching from 2D)
+        req("Z" %in% colnames(dimRedPlotData()))
         withProgress(
             message = "Plotting...", value = 0.5, {
                 g <- plotDimRed3D(
@@ -4433,7 +4443,10 @@ shinyServer(function(input, output, session) {
                     colorPalette = input$colorPalleteDimRed,
                     transparent = input$dimRedDotAlpha,
                     highlightTaxa = input$highlightDimRedTaxa,
-                    dotZoom = input$dimRedPlot.dotzoom
+                    dotZoom = input$dimRedPlot.dotzoom,
+                    autoDotZoom = input$dimRedPlot.autoDotZoom,
+                    plotWidth = input$dimRedPlot.width,
+                    plotHeight = input$dimRedPlot.height
                 )
                 g <- event_register(g, "plotly_click")
                 plotlyReady(TRUE)
@@ -4505,7 +4518,11 @@ shinyServer(function(input, output, session) {
                     transparent = input$dimRedDotAlpha,
                     textSize = input$dimRedPlot.textsize, font = input$font,
                     highlightTaxa = input$highlightDimRedTaxa,
-                    dotZoom = input$dimRedPlot.dotzoom
+                    dotZoom = input$dimRedPlot.dotzoom,
+                    autoDotZoom = input$dimRedPlot.autoDotZoom,
+                    plotWidth = input$dimRedPlot.width,
+                    plotHeight = input$dimRedPlot.height,
+                    xlim = ranges$x, ylim = ranges$y
                 ) + coord_cartesian(
                     xlim = ranges$x, ylim = ranges$y, expand = TRUE),
                 width = input$dimRedPlot.width * 0.056458333,
@@ -4526,7 +4543,10 @@ shinyServer(function(input, output, session) {
                 colorPalette = input$colorPalleteDimRed,
                 transparent = input$dimRedDotAlpha,
                 highlightTaxa = input$highlightDimRedTaxa,
-                dotZoom = input$dimRedPlot.dotzoom
+                dotZoom = input$dimRedPlot.dotzoom,
+                autoDotZoom = input$dimRedPlot.autoDotZoom,
+                plotWidth = input$dimRedPlot.width,
+                plotHeight = input$dimRedPlot.height
             )
             htmlwidgets::saveWidget(
                 widget = plot3d, file = file, selfcontained = TRUE
@@ -4690,7 +4710,9 @@ shinyServer(function(input, output, session) {
 
         if (nrow(df) > 0) {
             removeDf <- df %>% dplyr::select(where(~ all(. == -1)))
-            subDf <- df %>% dplyr::select(-c(colnames(removeDf), Label, Freq, X, Y, Z, n))
+            subDf <- df %>% dplyr::select(-dplyr::any_of(
+                c(colnames(removeDf), "Label", "Freq", "X", "Y", "Z", "n")
+            ))
             if ("fullName" %in% colnames(subDf))
                 subDf <- subDf %>% dplyr::select(-c("fullName"))
             if ("ncbiID" %in% colnames(df)) {

@@ -6,7 +6,7 @@
 \usage{
 plotDimRed3D(plotDf = NULL, legendPos = "bottom",
     colorPalette = "Set2", transparent = 0,highlightTaxa = NULL,
-    dotZoom = 0)
+    dotZoom = 0, autoDotZoom = TRUE, plotWidth = 900, plotHeight = 400)
 }
 \arguments{
 \item{plotDf}{data for dimension reduction 3D plot}
@@ -20,6 +20,16 @@ plotDimRed3D(plotDf = NULL, legendPos = "bottom",
 \item{highlightTaxa}{list of taxa to be highlighted}
 
 \item{dotZoom}{dot size zooming factor. Default: 0}
+
+\item{autoDotZoom}{automatically enlarge the dots when they have room
+around them. Only used when dotZoom is 0 (default dot sizes), the dots are
+never shrunk automatically. Default: TRUE}
+
+\item{plotWidth}{plot width in pixels, used to estimate the dot overlap.
+Default: 900}
+
+\item{plotHeight}{plot height in pixels, used to estimate the dot overlap.
+Default: 400}
 }
 \value{
 A plot as ggplot object

@@ -112,15 +112,18 @@ prepareDimRedData <- function(
 #' @export
 #' @usage dimReduction(data4dimRed = NULL, by = "taxa", type = "binary",
 #'     randomSeed = 123, reductionTechnique = "umap", dimension = "2d",
-#'     tsneIter = 1000)
+#'     tsneIter = 1000, uniqueProfiles = TRUE)
 #' @param data4dimRed data for dimension reduction (from prepareDimRedData)
 #' @param by cluster data by "taxa" (default) or "genes"
 #' @param type type of data, either "binary" (default) or "non-binary"
 #' @param randomSeed random seed. Default: 123
 #' @param reductionTechnique dimensionality reduction technique, either "umap"
 #' (default) or "tsne"
-#' @param dimension either "2d" (default) or "3d"
+#' @param dimension either "2d" (default) or "3d" (2 or 3 also accepted)
 #' @param tsneIter number of iterations for t-SNE. Default: 1000
+#' @param uniqueProfiles UMAP only: run UMAP on the unique profiles (identical
+#' rows only once) and give identical rows the same position plus a small
+#' jitter. Much faster if many taxa/genes share the same profile. Default: TRUE
 #' @import umap tsne
 #' @return A table contains coordinates of the 2D dimension reduction
 #' @author Vinh Tran tran@bio.uni-frankfurt.de
@@ -135,7 +138,8 @@ prepareDimRedData <- function(
 
 dimReduction <- function(
     data4dimRed = NULL, by = "taxa", type = "binary", randomSeed = 123,
-    reductionTechnique = "umap", dimension = "2d", tsneIter = 1000
+    reductionTechnique = "umap", dimension = "2d", tsneIter = 1000,
+    uniqueProfiles = TRUE
 ) {
     if (is.null(data4dimRed)) stop("Input data cannot be NULL!")
     # Determine subset columns based on `by`
@@ -150,11 +154,15 @@ dimReduction <- function(
         subsetDt <- ifelse(subsetDt >= 0, 1, 0)
     }
     # Define the dimensionality
-    dim <- ifelse(dimension == "2d", 2, 3)
+    dim <- ifelse(tolower(as.character(dimension)) %in% c("3d", "3"), 3, 2)
     # Perform dimensionality reduction
     outDf <- switch(
         reductionTechnique,
-        umap = {performUmap(subsetDt, randomSeed, dim)},
+        umap = {
+            if (isTRUE(uniqueProfiles)) {
+                performUmapUnique(subsetDt, randomSeed, dim)
+            } else performUmap(subsetDt, randomSeed, dim)
+        },
         tsne = {
             tsne::tsne(subsetDt, initial_dims=dim, k=dim, max_iter = tsneIter)
         },
@@ -162,6 +170,75 @@ dimReduction <- function(
         stop("Unsupported reduction technique: ", reductionTechnique)
     )
     return(outDf)
+}
+
+#' Run UMAP on unique profiles only
+#' @description Identical rows (profiles) get identical UMAP input, so UMAP is
+#' run only once per unique profile and the coordinates are mapped back to all
+#' rows. To keep the dots of identical profiles visible, they are spread in a
+#' small fixed (non-random) spiral around their common position (radius = 2 x
+#' jitter of the coordinate range; a disc in 2D, a ball in 3D).
+#' If there are no duplicated rows, or fewer than 4 unique profiles, the normal
+#' UMAP on all rows is used.
+#' @param umapDt data matrix for UMAP
+#' @param randomSeed random seed. Default: 123
+#' @param dim dimension, either 2 for 2D (default) or 3 for 3D
+#' @param jitter size of the spread as a fraction of the coordinate range
+#' (similar to a jitter SD). Default: 0.002
+#' @return A matrix contains UMAP coordinates for all rows of umapDt
+#' @author Vinh Tran tran@bio.uni-frankfurt.de
+
+performUmapUnique <- function(
+    umapDt, randomSeed = 123, dim = 2, jitter = 0.002
+) {
+    umapDt <- as.matrix(umapDt)
+    profileKey <- do.call(paste, c(as.data.frame(umapDt), sep = "|"))
+    firstRow <- which(!duplicated(profileKey))
+    if (length(firstRow) == nrow(umapDt) || length(firstRow) < 4)
+        return(performUmap(umapDt, randomSeed, dim))
+    uniqueLayout <- performUmap(
+        umapDt[firstRow, , drop = FALSE], randomSeed, dim
+    )
+    rowIdx <- match(profileKey, profileKey[firstRow])
+    layout <- uniqueLayout[rowIdx, , drop = FALSE]
+    # spread rows that share their profile with other rows
+    if (jitter > 0 && anyDuplicated(rowIdx)) {
+        axisRange <- apply(uniqueLayout, 2, function(v) diff(range(v)))
+        layout <- layout + spreadIdenticalRows(
+            rowIdx, ncol(layout), jitter * 2 * axisRange
+        )
+    }
+    rownames(layout) <- rownames(umapDt)
+    return(layout)
+}
+
+#' Deterministic offsets to spread rows with identical coordinates
+#' @description The k-th of m rows in a group gets an offset on a golden-angle
+#' (Vogel) spiral filling a disc (2D) or a Fibonacci spiral filling a ball
+#' (3D). Groups of size 1 get no offset. No random numbers are used.
+#' @param groupIdx group index of each row (rows with the same index share
+#' their coordinates)
+#' @param dim number of dimensions (2 or 3)
+#' @param radius radius of the disc/ball for each dimension
+#' @return A matrix of offsets (one row per input row, dim columns)
+#' @author Vinh Tran tran@bio.uni-frankfurt.de
+
+spreadIdenticalRows <- function(groupIdx, dim = 2, radius = rep(1, dim)) {
+    groupSize <- as.vector(table(groupIdx)[as.character(groupIdx)])
+    k <- stats::ave(seq_along(groupIdx), groupIdx, FUN = seq_along)
+    frac <- (k - 0.5) / groupSize
+    angle <- k * pi * (3 - sqrt(5))
+    if (dim == 3) {
+        z <- 1 - 2 * frac
+        r <- sqrt(pmax(0, 1 - z^2))
+        offset <- cbind(r * cos(angle), r * sin(angle), z) * frac^(1 / 3)
+    } else {
+        offset <- cbind(cos(angle), sin(angle)) * sqrt(frac)
+        if (dim > 2) offset <- cbind(offset, matrix(0, length(k), dim - 2))
+    }
+    offset <- offset[, seq_len(dim), drop = FALSE]
+    offset[groupSize == 1, ] <- 0
+    return(sweep(offset, 2, radius[seq_len(dim)], "*"))
 }
 
 #' Helper function to handle UMAP logic
@@ -343,7 +420,8 @@ createDimRedPlotData <- function(
 #' @export
 #' @usage plotDimRed(plotDf = NULL, legendPos = "bottom",
 #'     colorPalette = "Set2", transparent = 0, textSize = 12, font = "Arial",
-#'     highlightTaxa = NULL, dotZoom = 0)
+#'     highlightTaxa = NULL, dotZoom = 0, autoDotZoom = TRUE, plotWidth = 900,
+#'     plotHeight = 400, xlim = NULL, ylim = NULL)
 #' @param plotDf data for dimension reduction 2D plot
 #' @param legendPos position of legend. Default: "right"
 #' @param colorPalette color palette. Default: "Set2"
@@ -352,6 +430,17 @@ createDimRedPlotData <- function(
 #' @param font font of text. Default = Arial"
 #' @param highlightTaxa list of taxa to be highlighted
 #' @param dotZoom dot size zooming factor. Default: 0
+#' @param autoDotZoom automatically enlarge the dots when they have room
+#' around them (few dots, little overlap). The dots are never shrunk
+#' automatically, and nothing is changed when dotZoom is negative.
+#' Default: TRUE
+#' @param plotWidth plot width in pixels, used to estimate the dot overlap.
+#' Default: 900
+#' @param plotHeight plot height in pixels, used to estimate the dot overlap.
+#' Default: 400
+#' @param xlim,ylim current zoom range of the x and y axis (e.g. from
+#' coord_cartesian), used to estimate the dot overlap only for the visible
+#' dots. Default: NULL (whole plot)
 #' @return A plot as ggplot object
 #' @author Vinh Tran tran@bio.uni-frankfurt.de
 #' @seealso \code{\link{prepareDimRedData}}, \code{\link{dimReduction}},
@@ -369,7 +458,8 @@ createDimRedPlotData <- function(
 plotDimRed <- function(
     plotDf = NULL, legendPos = "bottom", colorPalette = "Set2",
     transparent = 0, textSize = 12, font = "Arial", highlightTaxa = NULL,
-    dotZoom = 0
+    dotZoom = 0, autoDotZoom = TRUE, plotWidth = 900, plotHeight = 400,
+    xlim = NULL, ylim = NULL
 ) {
     if (is.null(plotDf)) stop("Input data cannot be NULL!")
     X <- Y <- Label <- Freq <- NULL
@@ -390,13 +480,23 @@ plotDimRed <- function(
             ), .Names = levels(as.factor(plotDf$Label))
         )
     }
+    # automatically enlarge dots if there is room (never shrink them)
+    dotScale <- 1
+    if (isTRUE(autoDotZoom) && !is.null(dotZoom) && dotZoom >= 0)
+        dotScale <- estimateDimRedDotScale(
+            plotDf, plotWidth, plotHeight, legendPos, is3D = FALSE,
+            xlim = xlim, ylim = ylim
+        )
     # generate plot
     plot <- ggplot(plotDf, aes(x = X, y = Y, color = Label)) +
         geom_point(aes(size = Freq), alpha = 1 - transparent) +
         geom_rug(alpha = 1) +
         theme_minimal() +
         labs(x = "", y = "")+
-        scale_radius(range = c(1 + dotZoom, 6 + dotZoom))
+        scale_radius(
+            range = c(1 * dotScale + dotZoom, 6 * dotScale + dotZoom),
+            breaks = getDimRedSizeBreaks(plotDf, xlim, ylim)
+        )
     # change legend title
     if ("ncbiID" %in% colnames(plotDf)) {
         plot <- plot + guides(
@@ -425,13 +525,20 @@ plotDimRed <- function(
 #' @export
 #' @usage plotDimRed3D(plotDf = NULL, legendPos = "bottom",
 #'     colorPalette = "Set2", transparent = 0,highlightTaxa = NULL,
-#'     dotZoom = 0)
+#'     dotZoom = 0, autoDotZoom = TRUE, plotWidth = 900, plotHeight = 400)
 #' @param plotDf data for dimension reduction 3D plot
 #' @param legendPos position of legend. Default: "right"
 #' @param colorPalette color palette. Default: "Set2"
 #' @param transparent transparent level (from 0 to 1). Default: 0
 #' @param highlightTaxa list of taxa to be highlighted
 #' @param dotZoom dot size zooming factor. Default: 0
+#' @param autoDotZoom automatically enlarge the dots when they have room
+#' around them. Only used when dotZoom is 0 (default dot sizes), the dots are
+#' never shrunk automatically. Default: TRUE
+#' @param plotWidth plot width in pixels, used to estimate the dot overlap.
+#' Default: 900
+#' @param plotHeight plot height in pixels, used to estimate the dot overlap.
+#' Default: 400
 #' @return A plot as ggplot object
 #' @rawNamespace import(plotly, except = c(last_plot, select))
 #' @author Vinh Tran tran@bio.uni-frankfurt.de
@@ -449,7 +556,8 @@ plotDimRed <- function(
 
 plotDimRed3D <- function(
     plotDf = NULL, legendPos = "bottom", colorPalette = "Set2",
-    transparent = 0, highlightTaxa = NULL, dotZoom = 0
+    transparent = 0, highlightTaxa = NULL, dotZoom = 0, autoDotZoom = TRUE,
+    plotWidth = 900, plotHeight = 400
 ) {
     if (is.null(plotDf)) stop("Input data cannot be NULL!")
     X <- Y <- Z <- Label <- Freq <- color <- NULL
@@ -478,10 +586,23 @@ plotDimRed3D <- function(
         )
     }
 
-    if (dotZoom == 0) {
+    # automatically enlarge dots if there is room (never shrink them)
+    dotScale <- 1
+    if (isTRUE(autoDotZoom) && dotZoom == 0)
+        dotScale <- estimateDimRedDotScale(
+            plotDf, plotWidth, plotHeight, legendPos, is3D = TRUE
+        )
+    if (dotZoom == 0 && dotScale == 1) {
         plot <- plot %>% add_markers(
             color = ~Label, colors = colorDf$color, size = ~Freq,
             alpha = 1 - transparent, span = I(0)
+        )
+    } else if (dotZoom == 0) {
+        # marker sizes are areas, so scale them by the square of the factor
+        plot <- plot %>% add_markers(
+            color = ~Label, colors = colorDf$color, size = ~Freq,
+            sizes = c(10, 100) * dotScale^2, alpha = 1 - transparent,
+            span = I(0)
         )
     } else {
         plot <- plot %>% add_markers(
@@ -533,4 +654,203 @@ addDimRedTaxaColors <- function(
         colorScheme$color[!(colorScheme$Label %in% highlightTaxa)] <- "#d4d6d9"
     plotDf <- merge(plotDf, colorScheme, by = "Label", all.x = TRUE)
     return(plotDf)
+}
+
+
+#' Estimate an automatic zoom factor for the dots of dimension reduction plot
+#' @description Compute how much the dots can be enlarged, based on the
+#' number of dots (how much of the plot area they cover) and on how much they
+#' overlap. For each dot (or a subset of max. 1000 dots), the distance in
+#' pixels to its nearest neighbor is compared with the size of both dots. The
+#' factor is the largest one at which (1) at most maxOverlap more of the dots
+#' touch their nearest neighbor than at the default size, and (2) the dots
+#' cover at most maxCoverage of the plot area. Dots of taxa/genes with an
+#' identical profile are treated as one pile. The dots are never shrunk.
+#' @usage estimateDimRedDotScale(plotDf = NULL, plotWidth = 900,
+#'     plotHeight = 400, legendPos = "bottom", is3D = FALSE,
+#'     maxOverlap = 0.15, maxCoverage = 0.1, maxScale = 3, xlim = NULL,
+#'     ylim = NULL)
+#' @param plotDf data for dimension reduction plot
+#' @param plotWidth plot width in pixels. Default: 900
+#' @param plotHeight plot height in pixels. Default: 400
+#' @param legendPos position of legend. Default: "bottom"
+#' @param is3D TRUE for the 3D plotly plot, FALSE (default) for the 2D ggplot
+#' @param maxOverlap max. additional fraction of the dots that are allowed to
+#' touch their nearest neighbor after zooming. Default: 0.15
+#' @param maxCoverage max. fraction of the plot area covered by the dots after
+#' zooming. Default: 0.1
+#' @param maxScale upper limit of the zoom factor. Default: 3
+#' @param xlim,ylim visible range of the x and y axis when the 2D plot is
+#' zoomed in. Only dots inside are used and the range is mapped to the plot
+#' panel. Default: NULL (range of the data)
+#' @return A zoom factor for the dot diameters (>= 1, rounded down to 0.1)
+#' @author Vinh Tran tran@bio.uni-frankfurt.de
+#' @seealso \code{\link{plotDimRed}}, \code{\link{plotDimRed3D}}
+#' @examples
+#' plotDf <- data.frame(
+#'     X = c(1, 5, 9), Y = c(1, 5, 2), Freq = c(1, 3, 2), Label = "a"
+#' )
+#' PhyloProfile:::estimateDimRedDotScale(plotDf)
+
+estimateDimRedDotScale <- function(
+    plotDf = NULL, plotWidth = 900, plotHeight = 400, legendPos = "bottom",
+    is3D = FALSE, maxOverlap = 0.15, maxCoverage = 0.1, maxScale = 3,
+    xlim = NULL, ylim = NULL
+) {
+    if (is.null(plotDf) || nrow(plotDf) < 2) return(1)
+    axes <- if (isTRUE(is3D)) c("X", "Y", "Z") else c("X", "Y")
+    if (!all(c(axes, "Freq") %in% colnames(plotDf))) return(1)
+    keep <- stats::complete.cases(plotDf[, c(axes, "Freq")])
+    # zoomed 2D plot: only the dots in the visible range
+    limits <- list(NULL, NULL)
+    if (!isTRUE(is3D)) {
+        for (i in 1:2) {
+            lim <- list(xlim, ylim)[[i]]
+            if (length(lim)==2 && all(is.finite(lim)) && diff(range(lim)) > 0) {
+                lim <- sort(as.numeric(lim))
+                v <- plotDf[[axes[i]]]
+                keep <- keep & !is.na(v) & v >= lim[1] & v <= lim[2]
+                limits[[i]] <- lim
+            }
+        }
+    }
+    if (sum(keep) < 2) return(1)
+    coords <- as.matrix(plotDf[keep, axes])
+    freq <- plotDf$Freq[keep]
+    plotWidth <- suppressWarnings(as.numeric(plotWidth))
+    plotHeight <- suppressWarnings(as.numeric(plotHeight))
+    if (length(plotWidth) != 1 || is.na(plotWidth) || plotWidth <= 0)
+        plotWidth <- 900
+    if (length(plotHeight) != 1 || is.na(plotHeight) || plotHeight <= 0)
+        plotHeight <- 400
+    # dot sizes in [0,1] following the Freq values (linear, like the scales)
+    relSize <- if (diff(range(freq)) > 0)
+        (freq - min(freq)) / diff(range(freq)) else rep(0.5, length(freq))
+    # convert coordinates and dot diameters into (approx.) pixels
+    rescale01 <- function(v) {
+        if (diff(range(v)) > 0) (v - min(v)) / diff(range(v)) else v * 0
+    }
+    for (i in seq_len(ncol(coords))) {
+        if (i <= 2 && !is.null(limits[[i]])) {
+            coords[, i] <- (coords[, i] - limits[[i]][1]) / diff(limits[[i]])
+        } else coords[, i] <- rescale01(coords[, i])
+    }
+    if (isTRUE(is3D)) {
+        # plotly cube takes ~60% of the shorter side, depth hides another ~40%
+        coords <- coords * min(plotWidth, plotHeight) * 0.6 * 0.6
+        panelArea <- (min(plotWidth, plotHeight) * 0.6 * 0.6)^2
+        # default marker sizes 10-100 (area), diameter ~ sqrt(size)
+        diameter <- sqrt(10 + 90 * relSize)
+    } else {
+        panelW <- plotWidth * 0.92
+        panelH <- plotHeight * 0.9
+        if (legendPos %in% c("bottom", "top")) panelH <- plotHeight * 0.6
+        if (legendPos %in% c("left", "right")) panelW <- plotWidth * 0.7
+        # ggplot expands the axes by 5% on each side
+        coords[, 1] <- coords[, 1] * panelW / 1.1
+        coords[, 2] <- coords[, 2] * panelH / 1.1
+        panelArea <- panelW / 1.1 * panelH / 1.1
+        # scale_radius range c(1,6); shape 19 diameter ~ 2.2 px per size unit
+        diameter <- (1 + 5 * relSize) * 2.2
+    }
+    # taxa (or genes) with identical presence/absence profile lie on top of
+    # each other and look like one dot: treat each such pile as one dot whose
+    # size covers the whole pile
+    profileCols <- setdiff(
+        names(plotDf)[vapply(plotDf, is.numeric, logical(1))],
+        c("X", "Y", "Z", "Freq", "n", "profileCount")
+    )
+    if (length(profileCols) > 0) {
+        presence <- as.data.frame(plotDf[keep, profileCols, drop = FALSE] >= 0)
+        pileKey <- do.call(paste, c(presence, sep = "|"))
+        if (anyDuplicated(pileKey)) {
+            pileIdx <- match(pileKey, unique(pileKey))
+            center <- apply(coords, 2, function(v) tapply(v, pileIdx, mean))
+            center <- matrix(center, ncol = ncol(coords))
+            spread <- sqrt(rowSums((coords - center[pileIdx, , drop=FALSE])^2))
+            diameter <- as.numeric(tapply(
+                diameter + 2 * spread, pileIdx, max
+            ))
+            coords <- center
+            if (nrow(coords) < 2) return(1)
+        }
+    }
+    # quick exit: no room even if the dots were spread evenly over the plot
+    spanPx <- apply(coords, 2, max)
+    areaPx <- prod(spanPx[spanPx > 0])
+    if (sqrt(areaPx / nrow(coords)) < mean(diameter)) return(1)
+    nn <- dimRedNearestNeighbor(coords)
+    # zoom factor at which each dot starts to touch its nearest neighbor
+    touchScale <- nn$dist / ((diameter[nn$query] + diameter[nn$index]) / 2)
+    # (1) overlap: at most maxOverlap more dots touching than at default size
+    overlapNow <- mean(touchScale < 1)
+    scaleOverlap <- stats::quantile(
+        touchScale, min(1, overlapNow + maxOverlap), names = FALSE
+    )
+    # (2) number of dots: covered area grows with the square of the factor
+    coverage <- sum(pi / 4 * diameter^2) / panelArea
+    scaleCoverage <- sqrt(maxCoverage / coverage)
+    scale <- floor(min(scaleOverlap, scaleCoverage, maxScale) * 10) / 10
+    return(max(1, scale))
+}
+
+#' Find the nearest neighbor of the dots in dimension reduction plot
+#' @usage dimRedNearestNeighbor(coords = NULL, maxQuery = 1000)
+#' @param coords matrix of coordinates (one row per dot)
+#' @param maxQuery max. number of dots to query. If there are more dots, an
+#' evenly spaced subset of maxQuery dots is used (compared to all dots).
+#' Default: 1000
+#' @return A list of the queried row indices (query), their nearest neighbor
+#' row indices (index) and distances (dist)
+#' @author Vinh Tran tran@bio.uni-frankfurt.de
+#' @examples
+#' PhyloProfile:::dimRedNearestNeighbor(matrix(c(0, 1, 5, 0, 1, 5), ncol = 2))
+
+dimRedNearestNeighbor <- function(coords = NULL, maxQuery = 1000) {
+    coords <- as.matrix(coords)
+    n <- nrow(coords)
+    query <- seq_len(n)
+    if (n > maxQuery) query <- unique(round(seq(1, n, length.out = maxQuery)))
+    nnIndex <- nnDist <- numeric(length(query))
+    sqAll <- rowSums(coords^2)
+    chunkSize <- max(1, floor(5e6 / n))
+    for (start in seq(1, length(query), by = chunkSize)) {
+        idx <- query[start:min(start + chunkSize - 1, length(query))]
+        d2 <- outer(sqAll[idx], sqAll, "+") -
+            2 * tcrossprod(coords[idx, , drop = FALSE], coords)
+        d2[cbind(seq_along(idx), idx)] <- Inf
+        pos <- start:(start + length(idx) - 1)
+        nnIndex[pos] <- max.col(-d2, ties.method = "first")
+        nnDist[pos] <- sqrt(pmax(d2[cbind(seq_along(idx), nnIndex[pos])], 0))
+    }
+    return(list(query = query, index = nnIndex, dist = nnDist))
+}
+
+
+#' Get legend breaks for the dot sizes of a zoomed dimension reduction plot
+#' @description When the 2D plot is zoomed in, the size legend shows only
+#' values of the visible dots (the size mapping itself stays the same).
+#' @param plotDf data for dimension reduction plot
+#' @param xlim,ylim visible range of the x and y axis. Default: NULL
+#' @return Legend breaks, or ggplot2::waiver() (default breaks) if the plot is
+#' not zoomed in
+#' @author Vinh Tran tran@bio.uni-frankfurt.de
+
+getDimRedSizeBreaks <- function(plotDf, xlim = NULL, ylim = NULL) {
+    visible <- !is.na(plotDf$X) & !is.na(plotDf$Y) & !is.na(plotDf$Freq)
+    zoomed <- FALSE
+    if (length(xlim) == 2 && all(is.finite(xlim))) {
+        visible <- visible & plotDf$X >= min(xlim) & plotDf$X <= max(xlim)
+        zoomed <- TRUE
+    }
+    if (length(ylim) == 2 && all(is.finite(ylim))) {
+        visible <- visible & plotDf$Y >= min(ylim) & plotDf$Y <= max(ylim)
+        zoomed <- TRUE
+    }
+    if (!zoomed || sum(visible) == 0) return(ggplot2::waiver())
+    freqRange <- range(plotDf$Freq[visible])
+    breaks <- pretty(freqRange, n = 4)
+    breaks <- breaks[breaks >= freqRange[1] & breaks <= freqRange[2]]
+    if (length(breaks) < 2) breaks <- unique(freqRange)
+    return(breaks)
 }

@@ -36,6 +36,7 @@
         \item Add an option to change the colour of division lines
         \item Resolve overlapping supertaxon labels
         \item Fast mode in Customized profile
+        \item Fast mode in Dimension reduction (use unique profiles for clustering)
       }
     \item \strong{Bug fixes}
       \itemize{

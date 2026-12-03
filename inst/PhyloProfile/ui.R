@@ -1052,6 +1052,14 @@ shinyUI(
                                         min = 100, max = 5000, step = 100, 
                                         value = 1000
                                     )
+                                ),
+                                conditionalPanel(
+                                    condition = 'input.reductionTechnique == "umap"',
+                                    checkboxInput(
+                                        "umapUniqueProfiles",
+                                        "Fast (unique profiles)",
+                                        value = TRUE
+                                    )
                                 )
                             ),
                             column(
@@ -1104,6 +1112,11 @@ shinyUI(
                                 sliderInput(
                                     "dimRedPlot.dotzoom", "Dot size zooming",
                                     min = -3, max = 10, step = 1, value = 0
+                                ),
+                                checkboxInput(
+                                    "dimRedPlot.autoDotZoom",
+                                    "Auto enlarge dots",
+                                    value = TRUE
                                 )
                             )
                         ),

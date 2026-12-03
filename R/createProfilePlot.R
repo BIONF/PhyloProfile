@@ -1039,63 +1039,127 @@ getTaxonomyTree <- function(
     }
     nTip <- length(abbrNames)
     if (nTip < 2) stop("At least 2 taxa are required!")
-    # lineage of each taxon (low -> high). Missing ranks are filled with the
-    # lower taxon, so the first occurrence of an ID is its real rank (column)
-    idCol <- list()
-    parentOf <- list()
-    tipParent <- character(nTip)
+    # lineage of each taxon (low -> high) as a character matrix (one row per
+    # taxon), extracted column-wise (row-wise data.frame access is very slow
+    # for large taxonomy matrices). Missing ranks are filled with the lower
+    # taxon, so the first occurrence of an ID is its real rank (column)
+    linMat <- vapply(
+        rankCols[upperIdx],
+        function(cn) as.character(taxMatrix[[cn]][rowIdx]),
+        character(nTip)
+    )
+    if (!is.matrix(linMat)) linMat <- matrix(linMat, nrow = nTip)
+    idsL <- vector("list", nTip)
+    colsL <- vector("list", nTip)
     for (i in seq_len(nTip)) {
-        v <- as.character(unlist(taxMatrix[rowIdx[i], rankCols[upperIdx]]))
-        colPos <- upperIdx
+        v <- linMat[i, ]
         ok <- !is.na(v) & v != ""
         v <- v[ok]
-        colPos <- colPos[ok]
+        colPos <- upperIdx[ok]
         first <- !duplicated(v)
         v <- v[first]
-        colPos <- colPos[first]
         if (length(v) == 0) stop("No lineage found for ", abbrNames[i])
-        tipParent[i] <- v[1]
-        for (k in seq_along(v)) {
-            if (is.null(idCol[[v[k]]])) idCol[[v[k]]] <- colPos[k]
-            if (k < length(v)) parentOf[[v[k]]] <- v[k + 1]
-        }
+        idsL[[i]] <- v
+        colsL[[i]] <- colPos[first]
+    }
+    tipParent <- vapply(idsL, `[`, character(1), 1)
+    # rank column of each taxon ID (first occurrence)
+    allV <- unlist(idsL, use.names = FALSE)
+    allC <- unlist(colsL, use.names = FALSE)
+    firstV <- !duplicated(allV)
+    idCol <- stats::setNames(allC[firstV], allV[firstV])
+    # parent of each internal taxon ID (child -> next higher taxon)
+    pairChild <- unlist(
+        lapply(idsL, function(v) v[-length(v)]), use.names = FALSE
+    )
+    pairParent <- unlist(lapply(idsL, function(v) v[-1]), use.names = FALSE)
+    # lineages can disagree (e.g. a rank such as kingdom exists only in the
+    # lineages of some taxa). Use the closest parent (lowest rank column),
+    # then the most frequent one, so that every node keeps its children
+    pairKey <- paste(pairChild, pairParent, sep = "\t")
+    uKey <- !duplicated(pairKey)
+    pc <- data.frame(
+        child = pairChild[uKey], parent = pairParent[uKey],
+        stringsAsFactors = FALSE
+    )
+    pc$n <- tabulate(match(pairKey, pairKey[uKey]), nrow(pc))
+    pc$col <- idCol[pc$parent]
+    pc <- pc[order(match(pc$child, unique(pairChild)), pc$col, -pc$n), ]
+    pc <- pc[!duplicated(pc$child), ]
+    childIds <- pc$child
+    parentOfIds <- pc$parent
+    # remove internal taxa without any taxon below them (safety net)
+    repeat {
+        hasChild <- childIds %in% c(tipParent, parentOfIds)
+        if (all(hasChild)) break
+        childIds <- childIds[hasChild]
+        parentOfIds <- parentOfIds[hasChild]
     }
     # children of each node (taxon IDs; tips as "tip:<index>")
-    children <- list()
-    parentVec <- c(tipParent, unlist(parentOf, use.names = FALSE))
-    childVec <- c(paste0("tip:", seq_len(nTip)), names(parentOf))
-    for (k in seq_along(childVec)) {
-        children[[parentVec[k]]] <- unique(
-            c(children[[parentVec[k]]], childVec[k])
-        )
-    }
+    parentVec <- c(tipParent, parentOfIds)
+    childVec <- c(paste0("tip:", seq_len(nTip)), childIds)
+    children <- split(childVec, factor(parentVec, levels = unique(parentVec)))
     # top node: the one without parent
-    allIds <- names(idCol)
-    top <- allIds[!(allIds %in% names(parentOf))]
+    allIds <- unique(parentVec)
+    top <- allIds[!(allIds %in% childIds)]
     if (length(top) != 1) stop("Taxa do not share a common root!")
-    # build the phylo object; single-child chains are collapsed
+    # build the phylo object; single-child chains are collapsed. Iterative
+    # depth-first traversal (node numbers in preorder, edges added when a
+    # child's subtree is complete) with preallocated vectors
+    chEnv <- list2env(children, hash = TRUE)
     isTip <- function(key) startsWith(key, "tip:")
-    # recursive builder; the tree state (edges, node IDs, next node number)
-    # is passed in and returned instead of being modified in the parent env
-    addNode <- function(key, st) {
-        while (!isTip(key) && length(children[[key]]) == 1)
-            key <- children[[key]]
-        if (isTip(key))
-            return(list(num = as.integer(sub("tip:", "", key)), st = st))
-        num <- st$nextNode
-        st$nextNode <- num + 1
-        st$nodeIds[num - nTip] <- key
-        for (ch in children[[key]]) {
-            res <- addNode(ch, st)
-            st <- res$st
-            st$edges <- rbind(st$edges, c(num, res$num))
+    resolve <- function(key) {
+        while (!isTip(key)) {
+            ch <- chEnv[[key]]
+            if (length(ch) != 1) break
+            key <- ch
         }
-        return(list(num = num, st = st))
+        key
     }
-    built <- addNode(top, list(
-        edges = matrix(integer(0), ncol = 2), nodeIds = character(0),
-        nextNode = nTip + 1
-    ))$st
+    maxEdge <- nTip + length(allIds)
+    from <- integer(maxEdge)
+    to <- integer(maxEdge)
+    nE <- 0L
+    nodeIds <- character(length(allIds))
+    nextNode <- nTip + 1L
+    # traversal stack: node number, children and position of the next child
+    stNum <- integer(0)
+    stCh <- list()
+    stPos <- integer(0)
+    d <- 0L
+    key <- resolve(top)
+    repeat {
+        if (!is.null(key)) {
+            if (isTip(key)) {
+                nE <- nE + 1L
+                from[nE] <- stNum[d]
+                to[nE] <- as.integer(substring(key, 5))
+            } else {
+                nodeIds[nextNode - nTip] <- key
+                d <- d + 1L
+                stNum[d] <- nextNode
+                stCh[d] <- list(chEnv[[key]])
+                stPos[d] <- 0L
+                nextNode <- nextNode + 1L
+            }
+        }
+        if (d == 0L) break
+        stPos[d] <- stPos[d] + 1L
+        if (stPos[d] > length(stCh[[d]])) {
+            # all children of this node done: add its edge to its parent
+            done <- stNum[d]
+            d <- d - 1L
+            if (d == 0L) break
+            nE <- nE + 1L
+            from[nE] <- stNum[d]
+            to[nE] <- done
+            key <- NULL
+        } else key <- resolve(stCh[[d]][stPos[d]])
+    }
+    built <- list(
+        edges = cbind(from[seq_len(nE)], to[seq_len(nE)]),
+        nodeIds = nodeIds[seq_len(nextNode - nTip - 1L)]
+    )
     edges <- built$edges
     nodeIds <- built$nodeIds
     tree <- list(
@@ -1126,6 +1190,43 @@ getTaxonomyTree <- function(
         level = seq_along(mainIdx), rank = mainName, stringsAsFactors = FALSE
     )
     tree$isTaxonomy <- TRUE
+    return(tree)
+}
+
+# Collapse internal nodes that have a single child (used instead of
+# ape::collapse.singles, which can fail on pruned trees, e.g. for the subplot).
+# Node labels and edge lengths (summed) are kept; the root becomes nTip + 1
+collapseSingleNodes <- function(tree) {
+    n <- length(tree$tip.label)
+    e <- tree$edge
+    el <- tree$edge.length
+    hasEl <- !is.null(el)
+    repeat {
+        nCh <- tabulate(e[, 1], nbins = max(e))
+        singles <- which(nCh == 1)
+        if (length(singles) == 0) break
+        s <- singles[1]
+        ci <- which(e[, 1] == s)
+        pi <- which(e[, 2] == s)
+        if (length(pi) == 1) {
+            # connect the parent of the single node to its child
+            e[pi, 2] <- e[ci, 2]
+            if (hasEl) el[pi] <- el[pi] + el[ci]
+        }
+        e <- e[-ci, , drop = FALSE]
+        if (hasEl) el <- el[-ci]
+    }
+    root <- setdiff(e[, 1], e[, 2])
+    if (length(root) != 1) stop("Invalid tree: no unique root")
+    nodes <- c(root, setdiff(sort(unique(e[, 1])), root))
+    newNb <- integer(max(e))
+    newNb[seq_len(n)] <- seq_len(n)
+    newNb[nodes] <- n + seq_along(nodes)
+    if (!is.null(tree$node.label))
+        tree$node.label <- tree$node.label[nodes - n]
+    tree$edge <- matrix(newNb[e], ncol = 2)
+    tree$Nnode <- length(nodes)
+    if (hasEl) tree$edge.length <- el
     return(tree)
 }
 
@@ -1247,7 +1348,7 @@ addSpeciesTreePlot <- function(
     }
     if (length(setdiff(tree$tip.label, cols)) > 0)
         tree <- ape::keep.tip(tree, cols)
-    tree <- ape::collapse.singles(tree)
+    tree <- collapseSingleNodes(tree)
     # root using the first taxon (reference), the same way as sortInputTaxa
     # (not for the taxonomy tree, which is rooted at the common ancestor)
     if (!isTaxonomy)

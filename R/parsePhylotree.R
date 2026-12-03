@@ -190,18 +190,13 @@ sortTaxaByTaxonomy <- function(sortedTaxa = NULL, taxDB = NULL) {
         firstPos[po[i, 1]] <- min(firstPos[po[i, 1]], firstPos[po[i, 2]])
     # depth-first: children ordered by their first current position, so the
     # reference taxon stays first and groups keep their relative order
-    out <- integer(0)
-    stack <- nTip + 1
-    while (length(stack) > 0) {
-        node <- stack[1]
-        stack <- stack[-1]
-        if (node <= nTip) {
-            out <- c(out, node)
-        } else {
-            ch <- children[[as.character(node)]]
-            stack <- c(ch[order(firstPos[ch])], stack)
-        }
+    # (recursive; depth = number of taxonomic levels)
+    visit <- function(node) {
+        if (node <= nTip) return(node)
+        ch <- children[[as.character(node)]]
+        unlist(lapply(ch[order(firstPos[ch])], visit), use.names = FALSE)
     }
+    out <- visit(nTip + 1)
     newOrder <- c(tree$tip.label[out], setdiff(curOrder, tree$tip.label))
     # new index prefix of the supertaxa (e.g. 100001_) in the new order
     supOrder <- unique(supertaxon[match(newOrder, abbr)])

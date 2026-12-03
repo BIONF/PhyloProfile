@@ -6,7 +6,7 @@
 \usage{
 dimReduction(data4dimRed = NULL, by = "taxa", type = "binary",
     randomSeed = 123, reductionTechnique = "umap", dimension = "2d",
-    tsneIter = 1000)
+    tsneIter = 1000, uniqueProfiles = TRUE)
 }
 \arguments{
 \item{data4dimRed}{data for dimension reduction (from prepareDimRedData)}
@@ -20,9 +20,13 @@ dimReduction(data4dimRed = NULL, by = "taxa", type = "binary",
 \item{reductionTechnique}{dimensionality reduction technique, either "umap"
 (default) or "tsne"}
 
-\item{dimension}{either "2d" (default) or "3d"}
+\item{dimension}{either "2d" (default) or "3d" (2 or 3 also accepted)}
 
 \item{tsneIter}{number of iterations for t-SNE. Default: 1000}
+
+\item{uniqueProfiles}{UMAP only: run UMAP on the unique profiles (identical
+rows only once) and give identical rows the same position plus a small
+jitter. Much faster if many taxa/genes share the same profile. Default: TRUE}
 }
 \value{
 A table contains coordinates of the 2D dimension reduction

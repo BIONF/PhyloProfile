@@ -6,7 +6,8 @@
 \usage{
 plotDimRed(plotDf = NULL, legendPos = "bottom",
     colorPalette = "Set2", transparent = 0, textSize = 12, font = "Arial",
-    highlightTaxa = NULL, dotZoom = 0)
+    highlightTaxa = NULL, dotZoom = 0, autoDotZoom = TRUE, plotWidth = 900,
+    plotHeight = 400, xlim = NULL, ylim = NULL)
 }
 \arguments{
 \item{plotDf}{data for dimension reduction 2D plot}
@@ -24,6 +25,21 @@ plotDimRed(plotDf = NULL, legendPos = "bottom",
 \item{highlightTaxa}{list of taxa to be highlighted}
 
 \item{dotZoom}{dot size zooming factor. Default: 0}
+
+\item{autoDotZoom}{automatically enlarge the dots when they have room
+around them (few dots, little overlap). The dots are never shrunk
+automatically, and nothing is changed when dotZoom is negative.
+Default: TRUE}
+
+\item{plotWidth}{plot width in pixels, used to estimate the dot overlap.
+Default: 900}
+
+\item{plotHeight}{plot height in pixels, used to estimate the dot overlap.
+Default: 400}
+
+\item{xlim, ylim}{current zoom range of the x and y axis (e.g. from
+coord_cartesian), used to estimate the dot overlap only for the visible
+dots. Default: NULL (whole plot)}
 }
 \value{
 A plot as ggplot object
